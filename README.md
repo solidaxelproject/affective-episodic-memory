@@ -221,6 +221,8 @@ The July refactoring and the move to a new brain, in order.
 
 - **A fourth cache, purely for service.** I am working on a fourth cache used purely for service: a slot with a minimal context window that does part of the work of the summary function, the summary of each exchange, outside the agent's conversation.
 
+- **A new model: Qwen4-35B-A3B.** In the last few weeks I worked on the cache switching system, focusing on Qwen3.8 Flash Next. Today, December 4, 2026, Qwen4-35B-A3B came out and, given its capabilities, I preferred to start working on it, also because I had not yet redone the steering vectors as I had already done for Occamy-1.0.
+
 ## Functionalist frame
 
 The project adopts a rigorously functionalist frame: it always speaks of functional emotions, measurable states that influence behavior, never of phenomenal claims. Whether there is "something it is like" inside is a question the project does not presume to close: it treats it with methodological respect.

@@ -221,6 +221,8 @@ Il refactoring di luglio e il passaggio a un cervello nuovo, in ordine.
 
 - **Una quarta cache, solo di servizio.** Sto lavorando a una quarta cache puramente di servizio: uno slot con una context window minima che fa una parte del lavoro della funzione di riepilogo, la sintesi di ogni scambio, fuori dalla conversazione dell'agente.
 
+- **Un nuovo modello: Qwen4-35B-A3B.** Nelle ultime settimane ho lavorato al sistema di switch delle cache dedicandomi al Qwen3.8 Flash Next. Oggi, 4 dicembre 2026, è uscito Qwen4-35B-A3B e, viste le sue capacità, ho preferito mettermi a lavorare su di esso, anche perché non avevo ancora rifatto i vettori di steering come già fatto per Occamy-1.0.
+
 ## Cornice funzionalista
 
 Il progetto adotta una cornice rigorosamente funzionalista: si parla sempre di emozioni funzionali, stati misurabili che influenzano il comportamento, mai di claim fenomenici. Se poi dentro ci sia "qualcosa che prova", è una domanda che il progetto non pretende di chiudere: la tratta con rispetto metodologico.
