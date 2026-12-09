@@ -85,7 +85,7 @@ def _inserisci(righe, eid, testi, C, tab, A, par_lista, ricordi):
             attesa = []
         ricordi[nid] = {"classe": classe, "codice": codice(ts), "n": len(nodi), "testa": legami[0] if legami else [], "coda": attesa}
         ricordi[nid]["ts"] = ts   # qlux (09/11): il momento per tutti, per la ricerca per data (prima solo correzioni)
-        ricordi[nid].update(testo=testo, firma=B._firma(firma), **(campi[0] if campi else {}))
+        ricordi[nid].update(testo=testo, firma=B.in_chiaro(firma), **(campi[0] if campi else {}))   # 1.26.0: in chiaro
         for p in range(1, len(nodi)):
             A.append((nid, p, nodi[p - 1], nodi[p], len(par_lista), len(legami[p])))
             C.append(f)
@@ -134,7 +134,12 @@ def costruisci():
     if os.path.exists(B.STATO):   # gli archi cambiano numerazione: lo stato dei rinforzi non varrebbe piu'
         sys.exit(f"{B.STATO} esiste: ricostruire cancella i rinforzi degli archi. Spostalo a mano se e' voluto.")
     # 1.20.0: i ricordi si riprendono dal meta della PRECEDENTE (dalla 1.20.0 in su ha testo e firma), correzioni comprese
-    ricordi_p = {int(k): r for k, r in json.load(open(f"{B.PRECEDENTE}/lux-meta.json"))["ricordi"].items()}
+    mp = json.load(open(f"{B.PRECEDENTE}/lux-meta.json"))
+    B.controlla_formato(mp)
+    ricordi_p = {int(k): r for k, r in mp["ricordi"].items()}
+    if mp.get("formato_firma") == B.FORMATO_FIRMA:   # 1.26.0: _inserisci vuole la firma in z
+        for r in ricordi_p.values():
+            r["firma"] = B.in_z(r.get("firma"))
     if any("testo" not in r for r in ricordi_p.values()):
         sys.exit(f"{B.PRECEDENTE} non ha i testi dei ricordi (prima della 1.20.0): costruisci riparte da una 1.20.0 in su")
     righe = [(n, r["testo"], r["firma"], r["classe"], r["ts"], {k: r[k] for k in B.CAMPI if k in r})
@@ -168,7 +173,8 @@ def costruisci():
                      fattore=fattore, sbiadimento=sbiadimento, W=W,
                      P=np.asarray(par_lista, np.int32), **SA.costruisci([(r[0], r[1]) for r in righe], B.embed)))
     altri = [k for k, _ in sorted(tab.items(), key=lambda x: x[1])]
-    json.dump({"engrammi": testi, "altri_parametri": altri, "ricordi": ricordi}, open(B.META, "w"), ensure_ascii=False)
+    json.dump({"engrammi": testi, "altri_parametri": altri, "ricordi": ricordi, "formato_firma": B.FORMATO_FIRMA},
+              open(B.META, "w"), ensure_ascii=False)
     print(f"scritto {B.NPZ} e {B.META}")
 
 
@@ -224,6 +230,10 @@ def _aggiungi(righe, legami=()):
     con la stabilita' iniziale; i rinforzi degli archi esistenti restano. Scrittura atomica: il servizio ricarica quando
     cambia lux-meta.json."""
     z, m = B.carica_npz(), json.load(open(B.META))
+    B.controlla_formato(m)
+    if m.get("formato_firma") != B.FORMATO_FIRMA:   # 1.26.0: meta in z (versione vecchia): tutto in chiaro, mai mescolato
+        for r in m["ricordi"].values():
+            r["firma"] = B.in_chiaro(r.get("firma"))
     ricordi = {int(k): v for k, v in m["ricordi"].items()}
     testi = list(m["engrammi"])
     eid = {B.chiave(t): i for i, t in enumerate(testi)}
@@ -276,7 +286,8 @@ def _aggiungi(righe, legami=()):
         resto["W"] = np.concatenate([z["W"], Wn])
     scritto = dict(V=V, F=F, A=A, C=C, C0=C0, P=np.asarray(par_lista, np.int32), **sal, **resto)
     altri = [k for k, _ in sorted(tab.items(), key=lambda x: x[1])]
-    json.dump({"engrammi": testi, "altri_parametri": altri, "ricordi": ricordi}, open(B.META + ".tmp", "w"), ensure_ascii=False)
+    json.dump({"engrammi": testi, "altri_parametri": altri, "ricordi": ricordi, "formato_firma": B.FORMATO_FIRMA},
+              open(B.META + ".tmp", "w"), ensure_ascii=False)
     B.salva_npz(scritto)   # 1.25.0: V e sal_F solo le righe nuove, in un blocco
     if os.path.exists(B.STATO + ".tmp.npz"):
         os.replace(B.STATO + ".tmp.npz", B.STATO)

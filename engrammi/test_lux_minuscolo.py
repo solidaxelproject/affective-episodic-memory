@@ -35,8 +35,14 @@ def contenuto(d):
             z = X.carica_npz(p) if f == "lux.npz" and hasattr(X, "carica_npz") else np.load(p)
             r[f] = hashlib.sha256(b"".join(k.encode() + np.ascontiguousarray(z[k]).tobytes()
                                            for k in sorted(z))).hexdigest()
-        elif f.endswith(".json"):
-            r[f] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+        elif f.endswith(".json"):   # 1.26.0: il meta col contenuto in z (firme in chiaro riportate a z, 6 decimali)
+            m = json.load(open(p))
+            if f == "lux-meta.json":
+                chiaro = m.pop("formato_firma", None) is not None
+                for v in m["ricordi"].values():
+                    if v.get("firma"):
+                        v["firma"] = {e: round(x, 6) for e, x in (X.in_z(v["firma"]) if chiaro else v["firma"]).items()}
+            r[f] = hashlib.sha256(json.dumps(m, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     return r
 
 

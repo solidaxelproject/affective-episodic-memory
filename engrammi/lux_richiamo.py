@@ -36,7 +36,12 @@ class Lux(RC.Ricombina, FO.Fonti):
         # come la carica (D3 del 09/11) e non col quadrato (con F sbiadirebbero carica e firma insieme)
         self.F0 = B.firme_engrammi(self.A, self.C0, len(self.V))
         m = json.load(open(f"{cartella}/lux-meta.json"))
+        B.controlla_formato(m)   # 1.26.0: niente meta con le scale mescolate
         self.testi, self.altri, self.ricordi = m["engrammi"], m["altri_parametri"], {int(k): v for k, v in m["ricordi"].items()}
+        self.formato_firma = m.get("formato_firma", "z")   # 1.26.0: per /salute
+        if m.get("formato_firma") == B.FORMATO_FIRMA:   # 1.26.0 (09/12): sul disco in chiaro, qui dentro in z
+            for r in self.ricordi.values():
+                r["firma"] = B.in_z(r.get("firma"))
         self.chiavi = {B.chiave(t): i for i, t in enumerate(self.testi)}
         self.da_codice = {r["codice"]: n for n, r in self.ricordi.items()}
         self._Vs = None   # 1.22.0: via semantica con le emoji per significato (_vs)
@@ -366,7 +371,9 @@ class Lux(RC.Ricombina, FO.Fonti):
         """1.20.0: il ricordo di codice cod (testo, firma, classe, CAMPI, nid) o None; per riflesso e barra-prefill,
         che prima lo cercavano in memoria.db"""
         n = self.da_codice.get(cod)
-        return None if n is None else {**self.ricordi[n], "nid": n}
+        if n is None:
+            return None
+        return {**self.ricordi[n], "nid": n, "firma_chiaro": B.in_chiaro(self.ricordi[n].get("firma"))}   # 1.26.0
 
     def ricomponi(self, nid):
         arcs = sorted(self.per_ricordo.get(nid, []), key=lambda j: self.A[j, 1])

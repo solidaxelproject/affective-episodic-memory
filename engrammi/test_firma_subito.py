@@ -39,6 +39,7 @@ if not FINTO:
                       LUX_URL="http://127.0.0.1:18132", LUX_PORTA="18132")   # servizio del Lux sulla copia (cattura)
 
 import firma_subito as FS  # noqa: E402
+import firma_chiaro  # noqa: E402  (1.26.0: /ricordo con la firma in chiaro)
 
 SOGLIA = FS.stats()["s"]["soglia"]
 ASSI = FS.stats()["s"]["assi"]
@@ -289,8 +290,8 @@ w1, = nodi_con("le ho pulite stasera, e domani accendo il fuoco prima")
 assert w1[2] == "trascinato" and w1[0] in nel_lux()
 codice = f"""
 import json, numpy as np, lux_engrammi as X, salienza as SA
-ricordi = json.load(open(X.META))["ricordi"]
-firme = {{int(k): r.get("firma") for k, r in ricordi.items()}}
+m = json.load(open(X.META)); ricordi = m["ricordi"]
+firme = {{int(k): (X.in_z(r.get("firma")) if m.get("formato_firma") else r.get("firma")) for k, r in ricordi.items()}}   # 1.26.0
 g = ricordi["{w1[0]}"]["cattura"]
 z = np.load(X.NPZ); st = np.load(X.STATO)
 for n in ({w1[0]}, {forte["nid"]}):
@@ -608,7 +609,8 @@ FS._lux = vero_lux
 r16 = ricordi()[n16]
 cod16 = r16["codice"]
 d = post("/ricordo", {"codice": cod16})
-assert d == {"nid": n16, "testo": v16["testo"], "dominante": "joy", "firma": f, "classe": "vissuto"}, d
+assert d == {"nid": n16, "testo": v16["testo"], "dominante": "joy", "firma": f, "firma_chiaro": firma_chiaro.in_chiaro(f),
+             "classe": "vissuto"}, d   # 1.26.0: anche la firma in chiaro
 assert post("/ricordo", {"codice": "zzzzinesistente"}) == {}
 c16 = post("/consegna", {"testo": v16["testo"], "quanti": 1, "soglia": 0})
 assert c16["ricordi"] and c16["ricordi"][0]["codice"] == c16["codici"][0], c16
