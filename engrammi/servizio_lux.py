@@ -38,7 +38,7 @@
   POST /fiducia {"siti": [...]} -> {"certi": {sito: bool}} (1.24.0, PIANO-1.24-FONTI.md: correggicordo del riflesso)
        1.24.0: /aggiungi e /correggi prendono anche "siti" (lista di domini) e "fonte" (/correggi: chi corregge); un
        ricordo da fonte certa conferma i ricordi simili degli altri siti, una correzione smentisce i siti del corretto
-  GET  /salute    -> {"versione": ..., "ricordi": ..., "engrammi": ..., "ponti": ..., "siti": ...}
+  GET  /salute    -> {"versione": ..., "ricordi": ..., "engrammi": ..., "ponti": ..., "siti": ..., "formato_firma": ...}
 Server a un filo solo: due consegne non scrivono lo stato insieme.
 ponytail: libreria standard, niente framework"""
 import json
@@ -109,7 +109,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/salute":
             self.rispondi({"versione": X.VERSIONE, "ricordi": len(lux().ricordi), "engrammi": len(L.testi),
-                           "ponti": len(L.ponti), "siti": len(L.ricordi_di_sito)})
+                           "ponti": len(L.ponti), "siti": len(L.ricordi_di_sito), "formato_firma": L.formato_firma})
         else:
             self.send_error(404)
 
@@ -128,7 +128,7 @@ class H(BaseHTTPRequestHandler):
                 return
             if self.path == "/ricordo":
                 r = _info(str(d.get("codice", "")))
-                self.rispondi({k: r[k] for k in ("nid", "testo", "dominante", "firma", "classe")} if r else {})
+                self.rispondi({k: r[k] for k in ("nid", "testo", "dominante", "firma", "firma_chiaro", "classe")} if r else {})
                 return
             if self.path == "/rinforza":
                 nid = int(d.get("nid", -1))

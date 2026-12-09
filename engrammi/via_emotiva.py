@@ -201,15 +201,19 @@ def taratura(nid, Zp, nomi, calma, pos, neg, theta=0.35, impronta_consegna=0.25)
     a 0.25 come barra-prefill; ogni mezzanotte la media delle firme dei ricordi del giorno a 0.25 come la notturna.
     D e negativita' si misurano a ogni lettura: D_normale = mediana, soglia = RIPARA_PERCENTILE-esimo percentile"""
     import datetime
+    import lux_base   # 1.26.0: in_z
     import meta_lux   # 1.20.0: dal meta del Lux (prima memoria.db); le correzioni restano fuori come prima
-    meta = json.load(open(meta_lux.percorso()))["ricordi"]
+    mt = json.load(open(meta_lux.percorso()))
+    meta = mt["ricordi"]
+    chiaro = mt.get("formato_firma") is not None   # 1.26.0: la taratura lavora in z
     ts, firma = {}, {}
     for r, m in meta.items():
         if m["classe"] == "correzione":
             continue
         ts[int(r)] = float(m["ts"])
         if m.get("firma"):
-            firma[int(r)] = np.array([float(m["firma"].get(e, 0.0)) for e in nomi])
+            f = lux_base.in_z(m["firma"]) if chiaro else m["firma"]
+            firma[int(r)] = np.array([float(f.get(e, 0.0)) for e in nomi])
     ev = [(ts[int(r)], 0, Zp[k]) for k, r in enumerate(nid) if int(r) in ts]
     for riga in open("/data/workspace/memoria/diario-riflessi.jsonl", encoding="utf-8"):
         try:

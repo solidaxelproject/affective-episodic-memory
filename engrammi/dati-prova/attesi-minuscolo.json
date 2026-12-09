@@ -4,26 +4,26 @@
  "consegna": "740f283947d4a1a743c01566e7d942649cc919e378251fce8a2707ca1629c590",
  "correggi": "9cd13297931b59112f4ea8aa6dc118d56930b45305dd902f8602d5c1b9f4715d",
  "costruzione": {
-  "lux-meta.json": "0dc5b23af784611d4d809abc6dd314c75a8d491e5435275fbe7af6155af98f02",
+  "lux-meta.json": "28840441b98e9452ef931b95635e714909ad313ba5fe22698971a2315c942202",
   "lux.npz": "3b51767a876d7da1c659265833ce93c72161f406c36d66a692a009caccfaa8be"
  },
  "da_precedente": {
-  "lux-meta.json": "3b259772cc905ea34de267fe0b9abcb147fedbcf2af5b12e00248b2b7c228b93",
+  "lux-meta.json": "a0cefea5e475fe1606d7ed75f45c4d784117d8560619bb404e96e531a2f3d7f3",
   "lux-stato.npz": "d7f53d787d5afb42bdfea77b25bc7122ad04d34fabef9bcf63b9b1027e84104a",
   "lux.npz": "7d34faf426fe09e272538c795ba83587968260ea5da1b67b3ee42be6bb1a101e"
  },
  "dopo_aggiunte": {
-  "lux-meta.json": "3b259772cc905ea34de267fe0b9abcb147fedbcf2af5b12e00248b2b7c228b93",
+  "lux-meta.json": "a0cefea5e475fe1606d7ed75f45c4d784117d8560619bb404e96e531a2f3d7f3",
   "lux-stato.npz": "7dd7f72bb42f3d32f2c6c14383d2072f50678ff1b0753d874f9f243a182a202d",
   "lux.npz": "7d34faf426fe09e272538c795ba83587968260ea5da1b67b3ee42be6bb1a101e"
  },
  "dopo_consegne": {
-  "lux-meta.json": "0dc5b23af784611d4d809abc6dd314c75a8d491e5435275fbe7af6155af98f02",
+  "lux-meta.json": "28840441b98e9452ef931b95635e714909ad313ba5fe22698971a2315c942202",
   "lux-stato.npz": "65902bc7a8ab63680e6a6bc781fd712853dd13af3b84f77f4fb391e618c07a9d",
   "lux.npz": "3b51767a876d7da1c659265833ce93c72161f406c36d66a692a009caccfaa8be"
  },
  "dopo_notte": {
-  "lux-meta.json": "3b259772cc905ea34de267fe0b9abcb147fedbcf2af5b12e00248b2b7c228b93",
+  "lux-meta.json": "a0cefea5e475fe1606d7ed75f45c4d784117d8560619bb404e96e531a2f3d7f3",
   "lux-stato.npz": "d7f53d787d5afb42bdfea77b25bc7122ad04d34fabef9bcf63b9b1027e84104a",
   "lux.npz": "7d34faf426fe09e272538c795ba83587968260ea5da1b67b3ee42be6bb1a101e"
  },

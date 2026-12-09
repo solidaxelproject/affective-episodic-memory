@@ -27,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 
+import firma_chiaro   # 1.26.0: nel meta la firma e' in chiaro
+
 sys.path.insert(0, "/data/memoria-episodica-affettiva")
 import lux as LUX  # noqa: E402
 import persistenza as P  # noqa: E402
@@ -160,10 +162,12 @@ try:
             ritorni, promossi = k + 1, r["promossi"]
             break
     ok(ritorni is not None, "il tema a giorni alterni non matura mai")
-    m = json.load(open(f"{copia}/lux-meta.json"))["ricordi"]
+    mt = json.load(open(f"{copia}/lux-meta.json"))
+    m = mt["ricordi"]
     nid_ab = next((int(k) for k, x in m.items() if x.get("fonte") == "abitudine" and "mercato di via Roma" in x["testo"]), None)
     riga = m.get(str(nid_ab), {})
-    ok(riga.get("classe") == "vissuto" and riga.get("dominante") == "joy" and abs(riga["firma"]["joy"] - 0.9) < 1e-3,
+    fz = firma_chiaro.in_z(riga.get("firma")) if mt.get("formato_firma") else riga.get("firma")
+    ok(riga.get("classe") == "vissuto" and riga.get("dominante") == "joy" and abs(fz["joy"] - 0.9) < 1e-3,
        f"ricordo dell'abitudine: {riga}")
     ok(not any("mercato di via Roma" in t for t in P.Temi().testi), "il tema promosso resta nel buffer")
     S2, S02, U2 = stato(copia)

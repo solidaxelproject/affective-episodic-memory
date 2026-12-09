@@ -2,19 +2,10 @@
 """test di consegna con quanti, soglia e finestra di tempo (PIANO-MEMORINVOLONTARIA-LUX.md, l'utente 09/11): niente
 scritture sullo stato vero (salva_stato disattivato). I ts si prendono da memoria.db solo in RAM, come fara' la
 migrazione. Uso: cd engrammi && /data/venv-spacy/bin/python test_qlux_lux.py"""
-import sqlite3
-
 import lux_engrammi as X
 
-T = X.T   # taglia: DB = memoria.db
-
-L = X.Lux()
+L = X.Lux()   # 09/12 (l'utente: dismettere i controlli superati): dalla 1.20.0 il ts sta nel meta, memoria.db e' archivio
 L.salva_stato = lambda: None
-c = sqlite3.connect(f"file:{T.DB}?mode=ro", uri=True)
-for nid, ts in c.execute("select id, ts from nodi"):
-    if nid in L.ricordi:
-        assert L.ricordi[nid]["codice"] == X.codice(ts)
-        L.ricordi[nid]["ts"] = ts
 indizio = L.ricomponi(sorted(L.ricordi)[len(L.ricordi) // 3])[:120]   # un pezzo di un ricordo vero
 # un ricordo per volta
 uno = L.consegna(indizio, quanti=1)

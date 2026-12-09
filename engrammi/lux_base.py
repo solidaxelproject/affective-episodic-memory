@@ -240,6 +240,10 @@ def _firma(firma):
     return json.loads(firma) if isinstance(firma, str) else firma
 
 
+# 1.26.0 (l'utente 09/12, PIANO-FIRMA-IN-CHIARO.md): firma in chiaro sul disco, z dentro il Lux (modulo firma_chiaro)
+from firma_chiaro import FORMATO_FIRMA, Z_MAX, controlla_formato, in_chiaro, in_z  # noqa: E402,F401
+
+
 def carica(firma):
     """firma del ricordo (dict, json o None) -> riga di C: 51 valori nell'ordine di EMOZIONI, zero dove la firma non ha l'asse"""
     if not firma:

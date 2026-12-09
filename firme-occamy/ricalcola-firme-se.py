@@ -69,7 +69,10 @@ def contesto(chat, ts):
 
 def voci():
     """tutti i nodi + tutti i messaggi della chat che non sono nodi (il campione della quota)"""
-    ricordi = json.load(open(META))["ricordi"]   # 1.20.0: dal meta del Lux (prima memoria.db), correzioni fuori
+    m = json.load(open(META))
+    if m.get("formato_firma"):   # 1.26.0 (PIANO-FIRMA-IN-CHIARO.md): scrive z, il meta e' in chiaro: fuori uso, prima di leggere
+        sys.exit(f"{META}: firme in chiaro ({m['formato_firma']}), questo script scrive z: fuori uso dalla 1.26.0")
+    ricordi = m["ricordi"]   # 1.20.0: dal meta del Lux (prima memoria.db), correzioni fuori
     nodi = sorted((int(k), r["ts"], r["testo"]) for k, r in ricordi.items() if r["classe"] != "correzione")
     chat = carica_chat()
     testi_nodi = {t.strip() for _, _, t in nodi}
