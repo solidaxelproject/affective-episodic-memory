@@ -1,0 +1,968 @@
+From f0977ef933fb456afd65ffd9d99da59305d97493 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 01/12] luxifer v4: patch di luxifer v3 che servono all'agente sul
+ llama.cpp ufficiale 72a780e6a (T1-T4)
+
+Steering (control vector relativo, solo durante il ragionamento), /lux-read, checkpoint protetti coi
+nomi e appendice v2 dello slot, checkpoint_at, tolleranza MTP, agganci cvec e l_out su qwen4exp.
+Fuori (D1): embedding grezzi; fuori: /lux-rollout. Piano: /data/memoria-episodica-affettiva/PIANO-LUXIFER-V4.md
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJUHgpQjN6rCbqCZTU
+---
+ common/common.cpp               |   1 +
+ common/common.h                 |   4 +
+ common/sampling.cpp             |   8 +
+ common/sampling.h               |   3 +
+ common/speculative.cpp          |   7 +-
+ include/llama.h                 |  12 +
+ src/llama-adapter.cpp           |  15 +-
+ src/llama-adapter.h             |   7 +-
+ src/llama-context.cpp           |  20 +-
+ src/llama-context.h             |   3 +-
+ src/models/qwen4exp.cpp         |  19 ++
+ tools/server/server-context.cpp | 416 +++++++++++++++++++++++++++++++-
+ tools/server/server-context.h   |   2 +
+ tools/server/server-schema.cpp  |   3 +
+ tools/server/server-task.h      |  16 ++
+ tools/server/server.cpp         |   4 +
+ 16 files changed, 519 insertions(+), 21 deletions(-)
+
+diff --git a/common/common.cpp b/common/common.cpp
+index 9ea6b51ee..f49ebcfd1 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -2440,6 +2440,7 @@ void common_prompt_checkpoint::clear() {
+     data_tgt.clear();
+     data_dft.clear();
+     data_spec.clear();
++    tag.clear();
+ }
+ 
+ void common_prompt_checkpoint::update_pos(
+diff --git a/common/common.h b/common/common.h
+index e5f4fb2af..a452e95f1 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -1357,6 +1357,10 @@ struct common_prompt_checkpoint {
+     // (e.g. eagle3's deferred-boundary g_embd row)
+     std::vector<uint8_t> data_spec;
+ 
++    // luxifer (10/11/2026): nome di un checkpoint PROTETTO ("sistema", "cresta", "riepilogo"); vuoto = normale.
++    // L'eliminazione per far posto butta il piu' vecchio non protetto
++    std::string tag;
++
+     size_t size() const;
+ 
+     bool empty() const;
+diff --git a/common/sampling.cpp b/common/sampling.cpp
+index 078bfd984..d6f0590bb 100644
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -868,6 +868,14 @@ bool common_sampler_reasoning_budget_force(struct common_sampler * gsmpl) {
+     return common_reasoning_budget_force(gsmpl->rbudget);
+ }
+ 
++bool common_sampler_reasoning_active(const struct common_sampler * gsmpl) {
++    if (!gsmpl || !gsmpl->rbudget) {
++        return false;
++    }
++    const auto state = common_reasoning_budget_get_state(gsmpl->rbudget);
++    return state != REASONING_BUDGET_IDLE && state != REASONING_BUDGET_DONE;
++}
++
+ // helpers
+ 
+ llama_token_data_array * common_sampler_get_candidates(struct common_sampler * gsmpl, bool do_sort) {
+diff --git a/common/sampling.h b/common/sampling.h
+index f19bd27c4..05f3b8095 100644
+--- a/common/sampling.h
++++ b/common/sampling.h
+@@ -96,6 +96,9 @@ uint32_t common_sampler_get_seed(const struct common_sampler * gsmpl);
+ // force the reasoning budget sampler (if any) to begin forcing its end sequence now.
+ bool common_sampler_reasoning_budget_force(struct common_sampler * gsmpl);
+ 
++// luxifer (11/11): true while the model is reasoning (between the start and the end tag); false without a reasoning sampler
++bool common_sampler_reasoning_active(const struct common_sampler * gsmpl);
++
+ // helpers
+ 
+ // access the internal list of current candidate tokens
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index db54aef53..befae3269 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -2197,7 +2197,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+                 llama_set_nextn_layer_offset(ctx_dft, 0); // restore default for non-draft decodes
+             }
+             if (!ok) {
+-                return false;
++                // luxifer: if the draft desyncs (position gap), wipe the draft memory and
++                // skip speculation for this round instead of failing the whole request.
++                // Proposals are always verified by the target, so this only costs speed.
++                SPC_WRN("%s", "draft desynced: clearing draft memory, skipping speculation\n");
++                llama_memory_seq_rm(mem_dft, -1, -1, -1);
++                return true;
+             }
+         }
+ 
+diff --git a/include/llama.h b/include/llama.h
+index 9cc17a82b..6c6627bd7 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -773,6 +773,18 @@ extern "C" {
+                          int32_t   il_start,
+                          int32_t   il_end);
+ 
++    // Like llama_set_adapter_cvec, with an extra mode: when relative is true the
++    // vector is applied as h += rms(h) * dir per token (premultiply dir by
++    // alpha*sqrt(n_embd) to obtain h += alpha*||h||*dir_unit).
++    LLAMA_API int32_t llama_set_adapter_cvec_ext(
++            struct llama_context * ctx,
++                     const float * data,
++                          size_t   len,
++                         int32_t   n_embd,
++                         int32_t   il_start,
++                         int32_t   il_end,
++                            bool   relative);
++
+     //
+     // Memory
+     //
+diff --git a/src/llama-adapter.cpp b/src/llama-adapter.cpp
+index 824601ed6..58dc2bff7 100644
+--- a/src/llama-adapter.cpp
++++ b/src/llama-adapter.cpp
+@@ -24,7 +24,15 @@ ggml_tensor * llama_adapter_cvec::tensor_for(int il) const {
+ ggml_tensor * llama_adapter_cvec::apply_to(ggml_context * ctx, ggml_tensor * cur, int  il) const {
+     ggml_tensor * layer_dir = tensor_for(il);
+     if (layer_dir != nullptr) {
+-        cur = ggml_add(ctx, cur, layer_dir);
++        if (relative) {
++            // h += rms(h) * dir, per token; with dir premultiplied by alpha*sqrt(n_embd)
++            // this equals h += alpha*||h||*dir_unit (parity with the HF-lab hook injection)
++            ggml_tensor * ss  = ggml_sum_rows(ctx, ggml_sqr(ctx, cur));
++            ggml_tensor * rms = ggml_sqrt(ctx, ggml_scale(ctx, ss, 1.0f / (float) cur->ne[0]));
++            cur = ggml_add(ctx, cur, ggml_mul(ctx, ggml_repeat(ctx, layer_dir, cur), rms));
++        } else {
++            cur = ggml_add(ctx, cur, layer_dir);
++        }
+     }
+ 
+     return cur;
+@@ -99,9 +107,12 @@ bool llama_adapter_cvec::apply(
+         size_t len,
+         int32_t n_embd,
+         int32_t il_start,
+-        int32_t il_end) {
++        int32_t il_end,
++        bool relative) {
+     const auto & hparams = model.hparams;
+ 
++    this->relative = relative;
++
+     if (data == nullptr) {
+         // disable the current control vector (but leave allocated for later)
+         layer_start = -1;
+diff --git a/src/llama-adapter.h b/src/llama-adapter.h
+index f0b1e50f8..4bb81691b 100644
+--- a/src/llama-adapter.h
++++ b/src/llama-adapter.h
+@@ -25,7 +25,8 @@ struct llama_adapter_cvec {
+             size_t len,
+             int32_t n_embd,
+             int32_t il_start,
+-            int32_t il_end);
++            int32_t il_end,
++            bool relative = false);
+ 
+ private:
+     bool init(const llama_model & model);
+@@ -33,6 +34,10 @@ private:
+     int32_t layer_start = -1;
+     int32_t layer_end   = -1;
+ 
++    // relative mode: h += rms(h) * dir per token (instead of h += dir);
++    // the caller premultiplies dir by alpha*sqrt(n_embd) to get h += alpha*||h||*dir_unit
++    bool relative = false;
++
+     std::vector<ggml_context_ptr> ctxs;
+     std::vector<ggml_backend_buffer_ptr> bufs;
+ 
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 8de28ed38..2cf7f5d75 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1809,10 +1809,11 @@ bool llama_context::set_adapter_cvec(
+                  size_t   len,
+                 int32_t   n_embd,
+                 int32_t   il_start,
+-                int32_t   il_end) {
+-    LLAMA_LOG_DEBUG("%s: il_start = %d, il_end = %d\n", __func__, il_start, il_end);
++                int32_t   il_end,
++                   bool   relative) {
++    LLAMA_LOG_DEBUG("%s: il_start = %d, il_end = %d, relative = %d\n", __func__, il_start, il_end, relative);
+ 
+-    bool res = cvec->apply(model, data, len, n_embd, il_start, il_end);
++    bool res = cvec->apply(model, data, len, n_embd, il_start, il_end, relative);
+ 
+     sched_need_reserve = true;
+ 
+@@ -4908,6 +4909,19 @@ int32_t llama_set_adapter_cvec(
+     return res ? 0 : -1;
+ }
+ 
++int32_t llama_set_adapter_cvec_ext(
++        llama_context * ctx,
++          const float * data,
++               size_t   len,
++              int32_t   n_embd,
++              int32_t   il_start,
++              int32_t   il_end,
++                 bool   relative) {
++    bool res = ctx->set_adapter_cvec(data, len, n_embd, il_start, il_end, relative);
++
++    return res ? 0 : -1;
++}
++
+ //
+ // memory
+ //
+diff --git a/src/llama-context.h b/src/llama-context.h
+index e7ababe51..0e3bf7f5b 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -149,7 +149,8 @@ struct llama_context {
+                  size_t   len,
+                 int32_t   n_embd,
+                 int32_t   il_start,
+-                int32_t   il_end);
++                int32_t   il_end,
++                   bool   relative = false);
+ 
+     // process a single ubatch with a specific graph type
+     // if memory_context is provided, it will be applied first to the context's memory
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index e88a12ee9..aa80405ec 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -558,8 +558,27 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+ 
+         res_hc = build_hc_combine(res_hc, cur, ffn_mix.inject, il);
+ 
++        // luxifer v3 (23/11, patch 01 di Cudecnik/Qwen3.8-Flash-Next-refusal-projection, MIT): control vector
++        // sommato a OGNI corrente hc, cioe' alla media delle correnti che legge lo strato dopo. Senza vettore
++        // caricato llama_adapter_cvec::apply_to non fa nulla. Il modo relativo di luxifer (h += rms(h)*dir) calcola
++        // rms corrente per corrente (sum_rows su ne[0] = n_embd).
++        res_hc = build_cvec(res_hc, il);
++
+         // "l_last" is the layer output name that build_cvec and imatrix look for
+         cb(res_hc, "l_last", il);
++
++        // luxifer v3: "l_out-<il>" = media delle correnti hc del residuo [n_embd, n_tokens], lo stato che leggono
++        // /lux-read e la J-lens (nella patch originale solo con LLAMA_QSA_L_OUT=1; qui sempre)
++        {
++            const int64_t nt = res_hc->ne[2];
++            ggml_tensor * lo = ggml_cont(ctx0, ggml_view_2d(ctx0, res_hc, n_embd, nt, res_hc->nb[2], 0));
++            for (int64_t c = 1; c < hc; ++c) {
++                lo = ggml_add(ctx0, lo, ggml_view_2d(ctx0, res_hc, n_embd, nt, res_hc->nb[2], res_hc->nb[1] * c));
++            }
++            lo = ggml_scale(ctx0, lo, 1.0f / (float) hc);
++            cb(lo, "l_out", il);
++            ggml_build_forward_expand(gf, lo);
++        }
+     }
+ 
+     // the MTP head reads the hc-wide residual, before the final mixer
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index d6be6561b..2736b8144 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -26,11 +26,16 @@
+ #include "base64.hpp"
+ 
+ #include <algorithm>
++#include <map>
++#include <cmath>
+ #include <cstddef>
++#include <cstring>
+ #include <cinttypes>
+ #include <deque>
+ #include <exception>
++#include <limits>
+ #include <memory>
++#include <mutex>
+ #include <filesystem>
+ #include <random>
+ #include <utility>
+@@ -1114,6 +1119,8 @@ private:
+ 
+     llama_context * ctx_tgt = nullptr;
+ 
++    bool cvec_acceso = false; // luxifer (11/11): a control vector is set (for cvec_solo_ragionamento)
++
+     server_batch batch;
+ 
+     llama_model   * model_dft = nullptr;
+@@ -2723,7 +2730,8 @@ private:
+                 slot.prompt.checkpoints.size() + 1 >= (size_t) params_base.n_ctx_checkpoints &&
+                 it != slot.prompt.checkpoints.end(); ) {
+             const auto & cur = **it;
+-            if (cur.id_task != id_task && last >= 0 && cur.n_tokens <= last + params_base.checkpoint_min_step) {
++            // luxifer: i checkpoint protetti (tag) non si sfoltiscono
++            if (cur.id_task != id_task && cur.tag.empty() && last >= 0 && cur.n_tokens <= last + params_base.checkpoint_min_step) {
+                 SLT_TRC(slot, "erasing context checkpoint too close to an earlier one (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
+                         cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
+ 
+@@ -2737,20 +2745,31 @@ private:
+ 
+         while (slot.prompt.checkpoints.size() >= (size_t) params_base.n_ctx_checkpoints) {
+             // make room for the new checkpoint, if needed
+-            const auto & cur = *slot.prompt.checkpoints.front();
++            // luxifer 10/11 (l'utente, K1): via il piu' vecchio NON protetto; tutti protetti = il piu' vecchio
++            auto old = std::find_if(slot.prompt.checkpoints.begin(), slot.prompt.checkpoints.end(),
++                                    [](const auto & c) { return c->tag.empty(); });
++            if (old == slot.prompt.checkpoints.end()) {
++                old = slot.prompt.checkpoints.begin();
++            }
++            const auto & cur = **old;
+ 
+             SLT_WRN(slot, "erasing old context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
+                     cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
+ 
+-            slot.prompt.checkpoints.erase(slot.prompt.checkpoints.begin());
++            slot.prompt.checkpoints.erase(old);
+         }
+ 
+         // replace an existing checkpoint at the same n_tokens instead of appending a duplicate
++        // luxifer-fn 23/11 (collaudo): il sostituto eredita il nome del protetto, altrimenti la protezione si perde
++        std::string tag_ereditato;
+         {
+             const int64_t n_tokens_new = slot.prompt.n_tokens() - n_tokens_cur;
+             for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end(); ) {
+                 if ((*it)->n_tokens == n_tokens_new) {
+                     SLT_TRC(slot, "superseding context checkpoint at n_tokens = %" PRId64 "\n", (*it)->n_tokens);
++                    if (!(*it)->tag.empty()) {
++                        tag_ereditato = (*it)->tag;
++                    }
+                     it = slot.prompt.checkpoints.erase(it);
+                 } else {
+                     ++it;
+@@ -2773,18 +2792,53 @@ private:
+         // stash the draft's speculative state with the checkpoint
+         common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
+ 
++        // luxifer 10/11 (l'utente, K1 K2): protetti l'inizio del primo messaggio user (fine del sysprompt) e l'ultimo
++        // checkpoint di una richiesta con checkpoint_tag; un nome nuovo toglie la protezione a chi lo aveva
++        for (const auto & sp : slot.task->params.message_spans.spans) {
++            if (sp.role == COMMON_CHAT_ROLE_USER) {
++                if ((int64_t) sp.pos == cur.n_tokens) {
++                    cur.tag = "sistema";
++                }
++                break;
++            }
++        }
++        // luxifer-fn 23/11: checkpoint su una posizione chiesta dalla richiesta = protetto, nome con la posizione
++        for (const int32_t p : slot.task->params.checkpoint_at) {
++            if ((int64_t) p == cur.n_tokens) {
++                cur.tag = "fisso@" + std::to_string(p);
++            }
++        }
++        if (cur.tag.empty()) {
++            cur.tag = slot.task->params.checkpoint_tag;
++        }
++        if (cur.tag.empty()) {
++            cur.tag = tag_ereditato;
++        }
++        if (!cur.tag.empty()) {
++            // i checkpoint sono condivisi come const (anche con la cache dei prompt): il nome e' unico ovunque,
++            // quindi lo si toglie sull'oggetto stesso invece di copiarne i dati
++            for (const auto & c : slot.prompt.checkpoints) {
++                if (c->tag == cur.tag) {
++                    const_cast<common_prompt_checkpoint &>(*c).tag.clear();
++                }
++            }
++        }
++
+         slot.prompt.checkpoints.push_back(std::move(ckpt));
+ 
+         SLT_TRC(slot,
+-                "created context checkpoint %d of %d (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
++                "created context checkpoint %d of %d (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB%s%s)\n",
+                 (int) slot.prompt.checkpoints.size(), params_base.n_ctx_checkpoints, cur.pos_min,
+-                cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
++                cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024, cur.tag.empty() ? "" : ", ", cur.tag.c_str());
+     }
+ 
+     // checkpoints are appended to the slot save file, after the llama state payload
+     // they cannot be recreated from the final state alone (a recurrent state cannot be rewound)
+     static constexpr uint32_t SLOT_CKPT_MAGIC   = 0x504b4353; // "SCKP"
+     static constexpr uint32_t SLOT_CKPT_VERSION = 1;
++    // luxifer (10/11): versione 2 = + nome del checkpoint protetto (tag); si scrive SOLO se almeno un checkpoint
++    // ha un nome, altrimenti il file resta identico a quello a monte (versione 1)
++    static constexpr uint32_t SLOT_CKPT_VERSION_TAG = 2;
+ 
+     static bool ckpt_read(std::ifstream & ifs, void * dst, size_t size, size_t & n_read) {
+         if (!ifs.read((char *) dst, size)) {
+@@ -2805,6 +2859,16 @@ private:
+         return n == 0 || ckpt_read(ifs, buf.data(), n, n_read);
+     }
+ 
++    // luxifer: nome del checkpoint protetto (al massimo 64 byte, come in luxifer.cpp)
++    static bool ckpt_read_tag(std::ifstream & ifs, std::string & tag, size_t & n_read) {
++        uint32_t n = 0;
++        if (!ckpt_read(ifs, &n, sizeof(n), n_read) || n > 64) {
++            return false;
++        }
++        tag.resize(n);
++        return n == 0 || ckpt_read(ifs, tag.data(), n, n_read);
++    }
++
+     static void ckpt_write(std::ofstream & ofs, const void * src, size_t size, size_t & n_written) {
+         ofs.write((const char *) src, size);
+         n_written += size;
+@@ -2830,8 +2894,10 @@ private:
+             SLT_WRN(slot, "failed to append context checkpoints to '%s'\n", filepath.c_str());
+             return false;
+         }
++        const bool has_tag = std::any_of(slot.prompt.checkpoints.begin(), slot.prompt.checkpoints.end(),
++                                         [](const auto & c) { return !c->tag.empty(); });
+         const uint32_t magic   = SLOT_CKPT_MAGIC;
+-        const uint32_t version = SLOT_CKPT_VERSION;
++        const uint32_t version = has_tag ? SLOT_CKPT_VERSION_TAG : SLOT_CKPT_VERSION;
+         const uint32_t count   = (uint32_t) slot.prompt.checkpoints.size();
+         ckpt_write(ofs, &magic,   sizeof(magic),   n_written);
+         ckpt_write(ofs, &version, sizeof(version), n_written);
+@@ -2841,6 +2907,13 @@ private:
+             ckpt_write(ofs, &cur.n_tokens, sizeof(cur.n_tokens), n_written);
+             ckpt_write(ofs, &cur.pos_min,  sizeof(cur.pos_min),  n_written);
+             ckpt_write(ofs, &cur.pos_max,  sizeof(cur.pos_max),  n_written);
++            if (has_tag) {
++                const uint32_t n_tag = (uint32_t) cur.tag.size();
++                ckpt_write(ofs, &n_tag, sizeof(n_tag), n_written);
++                if (n_tag > 0) {
++                    ckpt_write(ofs, cur.tag.data(), n_tag, n_written);
++                }
++            }
+             ckpt_write_buf(ofs, cur.data_tgt,  n_written);
+             ckpt_write_buf(ofs, cur.data_dft,  n_written);
+             ckpt_write_buf(ofs, cur.data_spec, n_written);
+@@ -2870,7 +2943,8 @@ private:
+         if (!ckpt_read(ifs, &magic, sizeof(magic), n_read) || magic != SLOT_CKPT_MAGIC) {
+             return 0;
+         }
+-        if (!ckpt_read(ifs, &version, sizeof(version), n_read) || version != SLOT_CKPT_VERSION ||
++        if (!ckpt_read(ifs, &version, sizeof(version), n_read) ||
++            (version != SLOT_CKPT_VERSION && version != SLOT_CKPT_VERSION_TAG) ||
+             !ckpt_read(ifs, &count,   sizeof(count),   n_read)) {
+             SLT_WRN(slot, "invalid context checkpoint appendix in '%s' - ignored\n", filepath.c_str());
+             return 0;
+@@ -2883,6 +2957,7 @@ private:
+             if (!ckpt_read(ifs, &cur.n_tokens, sizeof(cur.n_tokens), n_read) ||
+                 !ckpt_read(ifs, &cur.pos_min,  sizeof(cur.pos_min),  n_read) ||
+                 !ckpt_read(ifs, &cur.pos_max,  sizeof(cur.pos_max),  n_read) ||
++                (version == SLOT_CKPT_VERSION_TAG && !ckpt_read_tag(ifs, cur.tag, n_read)) ||
+                 !ckpt_read_buf(ifs, cur.data_tgt,  n_avail, n_read) ||
+                 !ckpt_read_buf(ifs, cur.data_dft,  n_avail, n_read) ||
+                 !ckpt_read_buf(ifs, cur.data_spec, n_avail, n_read)) {
+@@ -3401,11 +3476,46 @@ private:
+                     res->id = task.id;
+                     queue_results.send(std::move(res));
+                 } break;
++            case SERVER_TASK_TYPE_SET_CVEC:
++                {
++                    // luxifer: runs on the main loop thread, never while yielding (declined above): no race with the graph
++                    const float * data = task.cvec_data.empty() ? nullptr : task.cvec_data.data();
++                    const int32_t ret  = llama_set_adapter_cvec_ext(ctx_tgt, data, task.cvec_data.size(),
++                                                                    llama_model_n_embd(model_tgt),
++                                                                    task.cvec_il_start, task.cvec_il_end,
++                                                                    task.cvec_relative);
++                    if (ret != 0) {
++                        send_error(task, "failed to apply control vector", ERROR_TYPE_SERVER);
++                        break;
++                    }
++                    cvec_acceso = data != nullptr;
++                    SRV_INF("control vector %s (il %d..%d)\n",
++                            data ? "set" : "cleared", task.cvec_il_start, task.cvec_il_end);
++                    auto res = std::make_unique<server_task_result_apply_lora>();
++                    res->id = task.id;
++                    queue_results.send(std::move(res));
++                } break;
+         }
+ 
+         return true;
+     }
+ 
++    // luxifer (11/11, PIANO-STEERING-RIFLESSO.md): with cvec_solo_ragionamento the control vector lives only while the
++    // model reasons; it is cleared right after the end tag is sampled, before that token is decoded (as in the tests)
++    void cvec_fine_ragionamento(server_slot & slot) {
++        if (!cvec_acceso || !slot.task->params.cvec_solo_ragionamento ||
++                common_sampler_reasoning_active(slot.smpl.get())) {
++            return;
++        }
++        if (llama_set_adapter_cvec_ext(ctx_tgt, nullptr, 0, llama_model_n_embd(model_tgt), 0, 0, false) != 0) {
++            SRV_ERR("%s", "control vector NOT cleared at the end of reasoning\n");
++            return;
++        }
++        cvec_acceso = false;
++        SRV_INF("control vector cleared at the end of reasoning (slot %d, generated token %d)\n",
++                slot.id, (int) slot.stats.n_gen + 1);
++    }
++
+     void iterate(std::vector<server_slot> & slots, std::function<void(server_slot &)> callback) {
+         for (int pass = 0; pass < 2; ++pass) {
+             for (auto & slot : slots) {
+@@ -4435,6 +4545,11 @@ private:
+ 
+                     const auto & spans = slot.task->params.message_spans;
+                     const auto last_user_pos = spans.last_user_message_pos();
++                    // luxifer-fn 23/11: la posizione e' fra quelle di checkpoint_at della richiesta?
++                    const auto is_ckpt_at = [&slot](int64_t pos) {
++                        const auto & v = slot.task->params.checkpoint_at;
++                        return pos > 0 && std::find(v.begin(), v.end(), (int32_t) pos) != v.end();
++                    };
+ 
+                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
+ 
+@@ -4475,6 +4590,12 @@ private:
+                         slot.set_batch_decision(batch, slot.prompt.n_tokens());
+                         slot.prompt.tokens.push_back(cur_tok);
+ 
++                        // luxifer-fn 23/11: il batch si chiude su una posizione di checkpoint_at, cosi' il batch dopo
++                        // parte da li' e il checkpoint (creato prima del decode) copre esattamente i token [0, pos)
++                        if (do_checkpoint && is_ckpt_at(slot.prompt.n_tokens())) {
++                            break;
++                        }
++
+                         // break at the last user message, or at user messages at least min step past the last checkpoint
+                         if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens())) {
+                             const auto pos = slot.prompt.n_tokens();
+@@ -4516,6 +4637,7 @@ private:
+ 
+                     const bool is_user_start = spans.is_user_start(n_tokens_start);
+                     const bool is_last_user_message = n_tokens_start == last_user_pos;
++                    const bool is_ckpt_at_start = is_ckpt_at(n_tokens_start);   // luxifer-fn 23/11
+ 
+                     // entire prompt has been processed
+                     if (slot.prompt.n_tokens() == slot.task->n_tokens()) {
+@@ -4538,7 +4660,7 @@ private:
+                     } else {
+                         // skip ordinary mid-prompt checkpoints, unless the batch starts a user
+                         // message or we are near the end of the prompt
+-                        if (!is_user_start && !near_prompt_end) {
++                        if (!is_user_start && !near_prompt_end && !is_ckpt_at_start) {
+                             do_checkpoint = false;
+                         }
+                     }
+@@ -4558,7 +4680,7 @@ private:
+                     // no need to create checkpoints that are too close together, unless it's the last user message
+                     do_checkpoint = do_checkpoint && (
+                             slot.prompt.checkpoints.empty() ||
+-                            is_last_user_message || near_prompt_end ||
++                            is_last_user_message || near_prompt_end || is_ckpt_at_start ||
+                             n_tokens_start > slot.prompt.checkpoints.back()->n_tokens + params_base.checkpoint_min_step);
+                     SLT_DBG(slot, "main/do_checkpoint = %s, pos_min = %d, pos_max = %d\n", do_checkpoint ? "yes" : "no", pos_min, pos_max);
+ 
+@@ -4738,10 +4860,10 @@ private:
+             });
+ 
+             if (!ok) {
+-                SRV_ERR("%s", "failed to process speculative batch\n");
+-
+-                // TODO: handle error
+-                throw std::runtime_error("failed to process speculative batch");
++                // luxifer: never fail the request because the DRAFT stumbled: generation is
++                // correct without speculation (proposals are target-verified), so
++                // just skip speculation for this batch and keep serving.
++                SRV_WRN("%s", "failed to process speculative batch: skipping speculation for this batch\n");
+             }
+         }
+ 
+@@ -4858,6 +4980,7 @@ private:
+             slot.i_batch = -1;
+ 
+             common_sampler_accept(slot.smpl.get(), id, true);
++            cvec_fine_ragionamento(slot);
+ 
+             // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
+             const int64_t t_now = ggml_time_us();
+@@ -5362,6 +5485,8 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+                     data);
+ 
+             task.apply_chat_session(chat_session);
++            task.params.checkpoint_tag = json_value(data, "checkpoint_tag", std::string());   // luxifer 10/11
++            task.params.checkpoint_at  = json_value(data, "checkpoint_at", std::vector<int32_t>());   // luxifer-fn 23/11
+ 
+             task.id_slot = json_value(data, "id_slot", -1);
+             sse_ping_interval = task.params.sse_ping_interval;
+@@ -6633,6 +6758,271 @@ void server_routes::init_routes() {
+         return res;
+     };
+ 
++    this->post_control_vector = [this](const server_http_req & req) {
++        auto res = create_response();
++        const json body = json::parse(req.body);
++
++        const int32_t n_embd  = llama_model_n_embd(ctx_server.model_tgt);
++        const int32_t n_layer = llama_model_n_layer(ctx_server.model_tgt);
++
++        server_task task(SERVER_TASK_TYPE_SET_CVEC);
++
++        task.cvec_relative = json_value(body, "relative", false);
++
++        if (!json_value(body, "clear", false)) {
++            const float scale = json_value(body, "scale", 1.0f);
++
++            // {"layers": {"25": [n_embd floats], "31": [...]}} -> arbitrary per-layer vectors, or
++            // {"vector": [n_embd floats], "il_start": a, "il_end": b} -> same vector on a range
++            // layer indices are llama.cpp 0-based block indices; layer 0 is not injectable
++            std::map<int32_t, std::vector<float>> rows;
++            if (body.contains("layers")) {
++                for (const auto & el : body.at("layers").items()) {
++                    rows[std::stoi(el.key())] = el.value().get<std::vector<float>>();
++                }
++            } else if (body.contains("vector")) {
++                const auto vec = body.at("vector").get<std::vector<float>>();
++                const int32_t a = json_value(body, "il_start", 1);
++                const int32_t b = json_value(body, "il_end", n_layer - 1);
++                for (int32_t il = a; il <= b; il++) {
++                    rows[il] = vec;
++                }
++            }
++
++            if (rows.empty()) {
++                res->error(format_error_response("provide `layers`, `vector` or `clear: true`", ERROR_TYPE_INVALID_REQUEST));
++                return res;
++            }
++            for (const auto & [il, v] : rows) {
++                if (il < 1 || il >= n_layer) {
++                    res->error(format_error_response(string_format(
++                        "layer %d out of range [1, %d)", il, n_layer), ERROR_TYPE_INVALID_REQUEST));
++                    return res;
++                }
++                if ((int32_t) v.size() != n_embd) {
++                    res->error(format_error_response(string_format(
++                        "layer %d vector has wrong size (%zu, expected %d)", il, v.size(), n_embd), ERROR_TYPE_INVALID_REQUEST));
++                    return res;
++                }
++            }
++
++            task.cvec_il_start = rows.begin()->first;
++            task.cvec_il_end   = rows.rbegin()->first;
++            task.cvec_data.assign((size_t) n_embd * task.cvec_il_end, 0.0f);
++            for (const auto & [il, v] : rows) {
++                for (int32_t j = 0; j < n_embd; j++) {
++                    task.cvec_data[(size_t) n_embd * (il - 1) + j] = v[j] * scale;
++                }
++            }
++        }
++
++        auto & rd = res->rd;
++        task.id = rd.get_new_id();
++        rd.post_task(std::move(task));
++
++        auto result = rd.next(req.should_stop);
++        if (!result) {
++            // connection was closed
++            GGML_ASSERT(req.should_stop());
++            return res;
++        }
++        if (result->is_error()) {
++            res->error(result->to_json());
++            return res;
++        }
++        res->ok(result->to_json());
++        return res;
++    };
++
++    // LUX-READ (16/07): stato interno di un testo (media di `l_out-<N>` sui suoi
++    // token), per agganciare gli appunti del motore di autonomia ai neuroni di
++    // Lux SENZA spegnere il server. Il cb_eval vive in un contesto DEDICATO,
++    // creato e distrutto a ogni chiamata: quello di generazione non lo vede mai
++    // (niente rallentamenti in chat) e a riposo non resta occupato niente.
++    // Un decode qui è liscio per costruzione: lo speculative/MTP non entra.
++    // POST {"content": "...", "layer": 34} -> {"mean": [n_embd], "n_tokens": N}
++    this->post_lux_read = [this](const server_http_req & req) {
++        auto res = create_response();
++        const json body = json::parse(req.body);
++
++        const std::string content = json_value(body, "content", std::string());
++        const int32_t il      = json_value(body, "layer", 34);
++        const int32_t n_layer = llama_model_n_layer(ctx_server.model_tgt);
++        if (content.empty()) {
++            res->error(format_error_response("provide `content`", ERROR_TYPE_INVALID_REQUEST));
++            return res;
++        }
++        if (il < 0 || il >= n_layer) {
++            res->error(format_error_response(string_format(
++                "layer %d out of range [0, %d)", il, n_layer), ERROR_TYPE_INVALID_REQUEST));
++            return res;
++        }
++
++        struct lux_capture {
++            std::string target;
++            std::vector<double> somma;   // accumulo su tutti gli ubatch
++            std::vector<float> stati;    // per_token: righe [n_tok x n_embd]
++            bool per_token = false;
++            int64_t n_embd = 0;
++            int64_t n_tok  = 0;
++            bool tipo_ignoto = false;
++            std::map<std::string, std::vector<double>> altri;   // "layers": somme di altri layer nella stessa passata
++        } cap;
++        cap.target = "l_out-" + std::to_string(il);
++        // luxifer 01/11 (piano della firma, portato dalla prova del 12/10): "layers": [...] legge altri strati nella
++        // stessa decodifica -> "means"; "somme": true -> anche "sums" in doppia precisione (la firma sottrae somme)
++        for (const int32_t l2 : json_value(body, "layers", std::vector<int32_t>())) {
++            if (l2 < 0 || l2 >= n_layer) {
++                res->error(format_error_response(string_format("layer %d out of range [0, %d)", l2, n_layer), ERROR_TYPE_INVALID_REQUEST));
++                return res;
++            }
++            if (l2 != il) {
++                cap.altri["l_out-" + std::to_string(l2)] = {};
++            }
++        }
++        cap.per_token = json_value(body, "per_token", false);
++
++        static std::mutex lux_read_mtx;   // un lettore alla volta
++        std::lock_guard<std::mutex> lock(lux_read_mtx);
++
++        llama_context_params cparams = llama_context_default_params();
++        cparams.n_ctx    = 4096;
++        cparams.n_batch  = 4096;
++        cparams.n_ubatch = 512;
++        cparams.cb_eval  = [](struct ggml_tensor * t, bool ask, void * ud) -> bool {
++            auto * c = (lux_capture *) ud;
++            const bool principale = strcmp(t->name, c->target.c_str()) == 0;
++            auto altro = c->altri.find(t->name);
++            const bool match = principale || altro != c->altri.end();
++            if (ask) {
++                return match;
++            }
++            if (!match) {
++                return true;
++            }
++            std::vector<uint8_t> raw(ggml_nbytes(t));
++            ggml_backend_tensor_get(t, raw.data(), 0, raw.size());
++            const int64_t ne0 = t->ne[0], ne1 = t->ne[1];
++            if (!principale) {
++                auto & sm = altro->second;
++                if (sm.empty()) {
++                    sm.assign(ne0, 0.0);
++                }
++                for (int64_t j = 0; j < ne1; j++) {
++                    const char * riga = (const char *) raw.data() + j * t->nb[1];
++                    for (int64_t i = 0; i < ne0; i++) {
++                        const char * p = riga + i * t->nb[0];
++                        switch (t->type) {
++                            case GGML_TYPE_F32:  sm[i] += *(const float *) p; break;
++                            case GGML_TYPE_F16:  sm[i] += ggml_fp16_to_fp32(*(const ggml_fp16_t *) p); break;
++                            case GGML_TYPE_BF16: sm[i] += ggml_bf16_to_fp32(*(const ggml_bf16_t *) p); break;
++                            default: c->tipo_ignoto = true; return true;
++                        }
++                    }
++                }
++                return true;
++            }
++            if (c->n_embd == 0) {
++                c->n_embd = ne0;
++                c->somma.assign(ne0, 0.0);
++            }
++            for (int64_t j = 0; j < ne1; j++) {
++                const char * riga = (const char *) raw.data() + j * t->nb[1];
++                for (int64_t i = 0; i < ne0; i++) {
++                    const char * p = riga + i * t->nb[0];
++                    float v;
++                    switch (t->type) {
++                        case GGML_TYPE_F32:  v = *(const float *) p; break;
++                        case GGML_TYPE_F16:  v = ggml_fp16_to_fp32(*(const ggml_fp16_t *) p); break;
++                        case GGML_TYPE_BF16: v = ggml_bf16_to_fp32(*(const ggml_bf16_t *) p); break;
++                        default: c->tipo_ignoto = true; return true;
++                    }
++                    c->somma[i] += v;
++                    if (c->per_token) {
++                        c->stati.push_back(v);
++                    }
++                }
++                c->n_tok++;
++            }
++            return true;
++        };
++        cparams.cb_eval_user_data = &cap;
++
++        llama_context * lctx = llama_init_from_model(ctx_server.model_tgt, cparams);
++        if (lctx == nullptr) {
++            res->error(format_error_response("failed to create read context", ERROR_TYPE_SERVER));
++            return res;
++        }
++
++        const llama_vocab * vocab = llama_model_get_vocab(ctx_server.model_tgt);
++        std::vector<llama_token> toks = common_tokenize(vocab, content, /*add_special*/ true, /*parse_special*/ false);
++        json out;
++        const int64_t tok_max = cap.per_token ? 512 : (int64_t) cparams.n_ctx;  // per_token: JSON grande
++        if (toks.empty() || (int64_t) toks.size() > tok_max) {
++            llama_free(lctx);
++            res->error(format_error_response(string_format(
++                "content tokenizes to %zu tokens (limits: 1..%" PRId64 ")", toks.size(), tok_max),
++                ERROR_TYPE_INVALID_REQUEST));
++            return res;
++        }
++        llama_batch batch = llama_batch_get_one(toks.data(), (int32_t) toks.size());
++        const int rc = llama_decode(lctx, batch);
++        llama_free(lctx);
++
++        if (rc != 0) {
++            res->error(format_error_response(string_format("llama_decode failed (%d)", rc), ERROR_TYPE_SERVER));
++            return res;
++        }
++        if (cap.tipo_ignoto) {
++            res->error(format_error_response("unsupported activation type on target tensor", ERROR_TYPE_SERVER));
++            return res;
++        }
++        if (cap.n_tok == 0) {
++            res->error(format_error_response(string_format(
++                "tensor %s never seen: wrong layer for this model?", cap.target.c_str()), ERROR_TYPE_SERVER));
++            return res;
++        }
++        std::vector<float> media(cap.n_embd);
++        for (int64_t i = 0; i < cap.n_embd; i++) {
++            media[i] = (float) (cap.somma[i] / (double) cap.n_tok);
++        }
++        out["tensor"]   = cap.target;
++        out["n_tokens"] = cap.n_tok;
++        out["n_embd"]   = cap.n_embd;
++        out["mean"]     = media;
++        if (!cap.altri.empty()) {
++            json medie = json::object();
++            for (const auto & [nome, sm] : cap.altri) {
++                std::vector<float> m(sm.size());
++                for (size_t i = 0; i < sm.size(); i++) {
++                    m[i] = (float) (sm[i] / (double) cap.n_tok);
++                }
++                medie[nome.substr(6)] = m;   // "l_out-15" -> "15"
++            }
++            out["means"] = medie;
++        }
++        if (json_value(body, "somme", false)) {
++            json somme = json::object();
++            somme[cap.target.substr(6)] = cap.somma;
++            for (const auto & [nome, sm] : cap.altri) {
++                somme[nome.substr(6)] = sm;
++            }
++            out["sums"] = somme;
++        }
++        if (cap.per_token) {
++            out["token_ids"] = toks;
++            json stati = json::array();
++            for (int64_t j = 0; j < cap.n_tok; j++) {
++                stati.push_back(std::vector<float>(
++                    cap.stati.begin() + j * cap.n_embd,
++                    cap.stati.begin() + (j + 1) * cap.n_embd));
++            }
++            out["states"] = stati;
++        }
++        res->ok(out);
++        return res;
++    };
++
+     this->post_lora_adapters = [this](const server_http_req & req) {
+         auto res = create_response();
+         const json body = json::parse(req.body);
+diff --git a/tools/server/server-context.h b/tools/server/server-context.h
+index 25b8e23df..4b24be469 100644
+--- a/tools/server/server-context.h
++++ b/tools/server/server-context.h
+@@ -143,6 +143,8 @@ struct server_routes {
+     server_http_context::handler_t post_systemone;
+     server_http_context::handler_t get_lora_adapters;
+     server_http_context::handler_t post_lora_adapters;
++    server_http_context::handler_t post_control_vector;
++    server_http_context::handler_t post_lux_read;
+ 
+     // to be used in router mode
+     json get_model_info() const;
+diff --git a/tools/server/server-schema.cpp b/tools/server/server-schema.cpp
+index e111e983d..9de34eff0 100644
+--- a/tools/server/server-schema.cpp
++++ b/tools/server/server-schema.cpp
+@@ -352,6 +352,9 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
+     add((new field_bool("reasoning_control", params.sampling.reasoning_control))
+         ->set_desc("Create the budget sampler on demand so reasoning can be ended at runtime"));
+ 
++    add((new field_bool("cvec_solo_ragionamento", params.cvec_solo_ragionamento))
++        ->set_desc("luxifer: clear the control vector as soon as the reasoning ends (needs reasoning_control)"));
++
+     add((new field_num("reasoning_budget_tokens", params.sampling.reasoning_budget_tokens))
+         ->set_hard_limits(-1, INT32_MAX)
+         ->set_desc("Number of tokens in the reasoning budget (-1 = disabled)"));
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index 865b4c94c..f2f902255 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -32,6 +32,7 @@ enum server_task_type {
+     SERVER_TASK_TYPE_GET_LORA,
+     SERVER_TASK_TYPE_SET_LORA,
+     SERVER_TASK_TYPE_TTS,
++    SERVER_TASK_TYPE_SET_CVEC,
+ };
+ 
+ // TODO: change this to more generic "response_format" to replace the "format_response_*" in server-common
+@@ -101,6 +102,7 @@ struct task_params {
+ 
+     bool timings_per_token   = false;
+     bool post_sampling_probs = false;
++    bool cvec_solo_ragionamento = false; // luxifer (11/11): the control vector is cleared when the reasoning ends
+ 
+     struct common_params_sampling sampling;
+     struct common_params_speculative speculative;
+@@ -125,6 +127,13 @@ struct task_params {
+     // message spans for checkpointing
+     common_chat_msg_spans message_spans;
+ 
++    // luxifer (10/11/2026): l'ultimo checkpoint creato da questa richiesta prende questo nome e resta protetto
++    std::string checkpoint_tag;
++
++    // luxifer-fn (23/11/2026): checkpoint VARIABILI = posizioni (in token) dove la richiesta vuole un checkpoint,
++    // per esempio la fine del prefisso fisso (system + skill + studio); protetti col nome "fisso@<posizione>"
++    std::vector<int32_t> checkpoint_at;
++
+     // Embeddings
+     int32_t embd_normalize = 2; // (-1=none, 0=max absolute int16, 1=taxicab, 2=Euclidean/L2, >2=p-norm)
+ 
+@@ -247,6 +256,13 @@ struct server_task {
+     // used by SERVER_TASK_TYPE_SET_LORA
+     std::map<int, float> set_lora; // mapping adapter ID -> scale
+ 
++    // used by SERVER_TASK_TYPE_SET_CVEC: control-vector buffer for layers 1..cvec_il_end
++    // (n_embd floats per layer, zero rows = no-op); empty = clear the current vector
++    std::vector<float> cvec_data;
++    int32_t cvec_il_start  = 0;
++    int32_t cvec_il_end    = 0;
++    bool    cvec_relative  = false; // h += rms(h)*dir instead of h += dir
++
+     // used by SERVER_TASK_TYPE_TTS
+     mtmd_helper::gen_audio::inp tts_inp;
+ 
+diff --git a/tools/server/server.cpp b/tools/server/server.cpp
+index de5bea8b4..2db62065a 100644
+--- a/tools/server/server.cpp
++++ b/tools/server/server.cpp
+@@ -215,6 +215,8 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
+     // LoRA adapters hotswap
+     ctx_http.get ("/lora-adapters",            ex_wrapper(routes.get_lora_adapters));
+     ctx_http.post("/lora-adapters",            ex_wrapper(routes.post_lora_adapters));
++    ctx_http.post("/control-vector",           ex_wrapper(routes.post_control_vector));
++    ctx_http.post("/lux-read",                 ex_wrapper(routes.post_lux_read));
+     // Save & load slots
+     ctx_http.get ("/slots",                    ex_wrapper(routes.get_slots));
+     ctx_http.post("/slots/:id_slot",           ex_wrapper(routes.post_slots));
+@@ -550,6 +552,8 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
+     routes.post_responses_tok_oai      = models_routes->proxy_post;
+     routes.get_lora_adapters           = models_routes->proxy_get;
+     routes.post_lora_adapters          = models_routes->proxy_post;
++    routes.post_control_vector         = models_routes->proxy_post;
++    routes.post_lux_read               = models_routes->proxy_post;
+     routes.get_slots                   = models_routes->proxy_get;
+     routes.post_slots                  = models_routes->proxy_post;
+ 
+-- 
+2.43.0

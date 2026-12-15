@@ -37,3 +37,5 @@ research/long-context/5-vettori-italiani/stati-diario.npy
 research/long-context/4-steering-per-layer/confronto-*.jsonl
 engrammi/backup/
 archivio-genesi/
+# vettori di steering pubblicati apposta (15/12)
+!vettori/*/vettori-steering.npz

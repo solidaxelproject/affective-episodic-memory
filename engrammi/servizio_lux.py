@@ -6,6 +6,8 @@
        dei ricordi consegnati, tranne quelli corretti
        qlux (09/11): facoltativi "quanti" (il riflesso ne chiede 4, stessa dominante: fase 2 step b; qlux 1), "soglia" (0 = il piu' vicino), "da"/"a"
        (finestra sul momento del ricordo, secondi epoch)
+       1.27.0: /aggiungi prende "legati" (nid) per un ricordo-immagine; /consegna, anche coi tratti, prende "immagini"
+       (impronte dei pixel della foto del messaggio, D16)
        1.19.0 (via emotiva): facoltativo "emozione": {"assi": [...], "q": [...], "k": 0.2}; allora la risposta ha anche
        "traccia": {"candidati": [[nid, parole e senso, accordo], ...], "senza": [nid...], "scelti": [nid...]}
   POST /correggi  {"codice": "...", "testo": "..."} -> {"codice": codice della correzione} (1.11.0) (lux-<VERSIONE>/lux-stato.npz).
@@ -43,6 +45,7 @@ Server a un filo solo: due consegne non scrivono lo stato insieme.
 ponytail: libreria standard, niente framework"""
 import json
 import os
+import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import lux_engrammi as X
@@ -80,6 +83,7 @@ def _aggiungi(d):
         return {"errore": "servono testo, firma (dict), classe vissuto/letto e ts"}, 400
     v["ts"] = float(v["ts"])   # il codice del ricordo si calcola sul float, come il REAL di memoria.db
     v["siti"] = _siti(v.get("siti"))
+    v["legati"] = [int(x) for x in d.get("legati") or [] if isinstance(x, int)]   # 1.27.0 (D10): archi {visivo}
     try:
         nid = X.aggiungi_ricordo(v)
     except OSError as e:   # embedder, disco: si ritenta
@@ -185,7 +189,8 @@ class H(BaseHTTPRequestHandler):
                 traccia = {} if d.get("emozione") else None
                 coda = [str(x) for x in d["coda"]] if isinstance(d.get("coda"), list) else None
                 c = lux().ricombina(str(d.get("testo", "")), int(d.get("numero", 1)), esclusi=d.get("esclusi", []),
-                                    emozione=d.get("emozione"), traccia=traccia, coda=coda)
+                                    emozione=d.get("emozione"), traccia=traccia, coda=coda,
+                                    immagini=[str(p) for p in d.get("immagini") or []])
                 r = {} if c is None else {
                     "codici": c["codici"], "risposta": c["risposta"], "impronta": c["impronta"],
                     # il vettore: dominante dell'engramma sulla prima voce, dose da /forza su quel ricordo (riflesso)
@@ -202,7 +207,7 @@ class H(BaseHTTPRequestHandler):
             coda = [str(x) for x in d["coda"]] if isinstance(d.get("coda"), list) else None   # 1.21.0
             c = lux().consegna(str(d.get("testo", "")), int(d.get("quanti", X.CONSEGNA_MAX)), esclusi=d.get("esclusi", []),
                                soglia=float(d.get("soglia", X.SOGLIA_RICHIAMO)), emozione=d.get("emozione"),
-                               traccia=traccia, coda=coda, **fin)
+                               traccia=traccia, coda=coda, immagini=[str(p) for p in d.get("immagini") or []], **fin)
         except Exception as e:   # il riflesso non deve mai fermarsi per il Lux: errore = nessun ricordo
             self.rispondi({"errore": repr(e)}, 500)
             return
@@ -220,6 +225,10 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    # Schemi fase 4 (l'utente 14/12, S13): registro dei turni veri in schemi/turni/ (PIANO-SCHEMI-FASE4.md)
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import traccia
+    traccia.accendi("lux")
     print(f"Lux {X.VERSIONE} servizio su 127.0.0.1:{PORTA} ({len(L.ricordi)} ricordi)", flush=True)
     HTTPServer.request_queue_size = 64   # B5: il default (5) rifiutava le richieste oltre la quinta arrivate insieme
     HTTPServer(("127.0.0.1", PORTA), H).serve_forever()

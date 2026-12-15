@@ -1,0 +1,31 @@
+From fc4a57b1cddd4f90911a284b534b58f53c28bfc3 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 02/12] luxifer v4: cvec_solo_ragionamento anche coi token
+ accettati dalla bozza MTP
+
+Con MTP i token accettati non passavano da cvec_fine_ragionamento: il vettore restava acceso anche nella risposta
+(c'era gia' nel v3, nascosto perche' l'agente su Occamy gira senza MTP). Trovato dal collaudo T5 del 04/12.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJUHgpQjN6rCbqCZTU
+---
+ tools/server/server-context.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 2736b8144..3fbbb0b84 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -5101,6 +5101,10 @@ private:
+ 
+                 common_speculative_accept(spec.get(), slot.id, accepted.size() - 1);
+ 
++                // luxifer v4 (04/12, collaudo): con la bozza (MTP) i token accettati non passano dalla strada del token
++                // singolo; il vettore si spegne qui, al piu' draft-n-max token dopo la fine del ragionamento
++                cvec_fine_ragionamento(slot);
++
+                 slot.spec_draft = std::move(accepted);
+             }
+ 
+-- 
+2.43.0

@@ -21,6 +21,7 @@ body{margin:0;background:#0b0e1a;color:#dbe2f0;font:14px/1.45 system-ui,sans-ser
 #ricordo{position:fixed;left:12px;bottom:12px;width:460px;max-height:45vh;overflow-y:auto;display:none;background:#121729f2;border:1px solid #2c3760;border-radius:10px;padding:10px 12px;font-size:13px}
 #ricordo .x{float:right;cursor:pointer;color:#8ea0c9}
 #ricordo .t{white-space:pre-wrap;margin-top:6px}
+.foto{display:block;max-width:100%;max-height:40vh;margin-top:6px;border-radius:6px}
 #ricordo .alt{margin-top:8px;font-size:12px;color:#8ea0c9}
 #ricordo .alt span{cursor:pointer;text-decoration:underline;margin-right:10px}
 #pop .rl{cursor:pointer;text-decoration:underline}
@@ -34,14 +35,14 @@ body{margin:0;background:#0b0e1a;color:#dbe2f0;font:14px/1.45 system-ui,sans-ser
 #home:hover{border-color:#5b7bd5}
 #carica{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;color:#8ea0c9}
 </style>
-<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+<script type="importmap">{"imports":{"three":"./lib/three.module.js","three/addons/controls/TrackballControls.js":"./lib/TrackballControls.js"}}</script><!-- 09/12: three 0.160.0 servito dal PC (dal telefono unpkg non arrivava) -->
 </head><body>
 <div id="carica">carico il Lux…</div>
 <div id="hud"><b>Lux __VERSIONE__</b><br>trascina = ruota · tasto destro = sposta · rotella = zoom · Ctrl + rotella = velocità della rotella<br>clic su una pallina = engramma e onda sui suoi archi · clic su un circoletto = arco · clic su un numero di ricordo = il ricordo<br><span id="stat"></span></div>
 <div id="cerca"><a id="home" href="/">🏠 Home</a><input id="q" placeholder="cerca una parola…" autocomplete="off">
 <input id="rq" placeholder="richiama: scrivi una frase e premi invio" autocomplete="off" style="margin-top:6px">
 <label id="rotella">velocità rotella <input id="vz" type="range" min="0.1" max="6" step="0.1" value="1.2"><span id="vzv">1.2</span></label><div id="esiti"></div></div>
-<div id="ricordo"><span class="x" id="rx">✕</span><b id="rt"></b><div class="t" id="rtesto"></div><div class="alt" id="ralt"></div></div>
+<div id="ricordo"><span class="x" id="rx">✕</span><b id="rt"></b><div class="t" id="rtesto"></div><div id="rimg"></div><div class="alt" id="ralt"></div></div>
 <div id="pop"></div>
 <details id="leg"><summary>legenda archi</summary><div id="legc"></div></details>
 <script>   // 20/10: dal telefono la pagina restava nera senza dire perche': ogni errore finisce sullo schermo
@@ -239,9 +240,12 @@ function apri(html, x, y) {
   pop.style.left = Math.min(x - 10, innerWidth - pop.offsetWidth - 8) + 'px';
   pop.style.top = Math.min(y - 10, innerHeight - pop.offsetHeight - 8) + 'px';
 }
+const MARCA = '\x1eimg:';   // 1.27.0 (D7): l'engramma visivo e il ricordo-immagine hanno come testo MARCA + impronta
+const foto = px => `<img class="foto" src="immagine?px=${encodeURIComponent(px)}" alt="foto">`;
 function popNeurone(i, x, y) {
   const r = D.ricordi[i];
-  apri(`<h3 style="color:${D.col[D.emo[i]] || '#8ea0c9'}">engramma ${i}</h3><div class="t">${esc(D.testi[i])}</div>
+  const t = D.testi[i].startsWith(MARCA) ? foto(D.testi[i].slice(MARCA.length)) : `<div class="t">${esc(D.testi[i])}</div>`;
+  apri(`<h3 style="color:${D.col[D.emo[i]] || '#8ea0c9'}">engramma ${i}</h3>${t}
     <div class="m">emozione: ${D.it[D.emo[i]] || D.emo[i] || '—'} · archi: ${archiDi[i].length} · ricordi: ${r.length}</div>
     <div class="m">${r.slice(0, 40).map(n => `<span class="rl" data-r="${n}">${n}</span>`).join(', ')}${r.length > 40 ? '…' : ''}</div>`, x, y);
 }
@@ -349,14 +353,16 @@ const archiDiRicordo = {};
 A.forEach(([a, b, r], k) => (archiDiRicordo[r] ??= []).push(k));
 const pannello = document.getElementById('ricordo');
 document.getElementById('rx').onclick = () => { pannello.style.display = 'none'; evidenzia([]); };
-function mostraRicordo(n, testo, punti, altri) {
+function mostraRicordo(n, testo, punti, altri, immagini) {
   const ks = archiDiRicordo[n] || [];
   let ids = [...new Set(ks.flatMap(k => [A[k][0], A[k][1]]))];
   if (!ids.length) ids = D.ricordi.flatMap((rs, i) => rs.includes(n) ? [i] : []);   // ricordo di un engramma solo
   evidenzia(ids, ks);
   const sotto = punti != null && punti < SOGLIA ? ' · sotto soglia (' + SOGLIA + '): l\'agente non lo riceverebbe' : '';
   document.getElementById('rt').textContent = 'ricordo ' + n + (punti != null ? ' · punti ' + punti : '') + ' · ' + ids.length + ' engrammi' + sotto;
-  document.getElementById('rtesto').textContent = testo;
+  const img = testo.startsWith(MARCA);
+  document.getElementById('rtesto').textContent = img ? '' : testo;
+  document.getElementById('rimg').innerHTML = (img ? [testo.slice(MARCA.length)] : immagini || []).map(foto).join('');
   document.getElementById('ralt').innerHTML = (altri || []).map(x => `<span data-r="${x.id}">ricordo ${x.id} (${x.punti})</span>`).join('');
   pannello.style.display = 'block';
   const c = ids.reduce((s, i) => s.map((v, d) => v + D.pos[i][d] / ids.length), [0, 0, 0]);
@@ -364,7 +370,7 @@ function mostraRicordo(n, testo, punti, altri) {
 }
 async function apriRicordo(n, punti, altri) {
   const r = await (await fetch('ricordo?id=' + n)).json();
-  if (r.id != null) mostraRicordo(r.id, r.testo, punti, altri);
+  if (r.id != null) mostraRicordo(r.id, r.testo, punti, altri, r.immagini);
 }
 pop.addEventListener('click', e => { const s = e.target.closest('[data-r]'); if (s) { pop.style.display = 'none'; apriRicordo(+s.dataset.r); } });
 pannello.addEventListener('click', e => { const s = e.target.closest('[data-r]'); if (s) apriRicordo(+s.dataset.r, null, ultimi.filter(x => x.id !== +s.dataset.r)); });
@@ -374,16 +380,16 @@ document.getElementById('rq').addEventListener('keydown', async e => {
   const s = e.target.value.trim(); if (!s) return;
   document.getElementById('rt').textContent = 'richiamo…'; pannello.style.display = 'block';
   ultimi = await (await fetch('richiama?q=' + encodeURIComponent(s))).json();
-  if (!ultimi.length) { document.getElementById('rt').textContent = 'nessun ricordo richiamato'; document.getElementById('rtesto').textContent = ''; document.getElementById('ralt').innerHTML = ''; evidenzia([]); return; }
+  if (!ultimi.length) { document.getElementById('rt').textContent = 'nessun ricordo richiamato'; document.getElementById('rtesto').textContent = ''; document.getElementById('rimg').innerHTML = ''; document.getElementById('ralt').innerHTML = ''; evidenzia([]); return; }
   if (ultimi[0].punti < SOGLIA) {   // come l'agente: nessun ricordo; i candidati restano cliccabili per curiosita'
     evidenzia([]);
     document.getElementById('rt').textContent = 'nessun ricordo (soglia ' + SOGLIA + ')';
-    document.getElementById('rtesto').textContent = '';
+    document.getElementById('rtesto').textContent = ''; document.getElementById('rimg').innerHTML = '';
     document.getElementById('ralt').innerHTML = 'i più vicini, sotto soglia: ' + ultimi.map(x => `<span data-r="${x.id}">ricordo ${x.id} (${x.punti})</span>`).join('');
     return;
   }
   const [v, ...altri] = ultimi;
-  mostraRicordo(v.id, v.testo, v.punti, altri);
+  mostraRicordo(v.id, v.testo, v.punti, altri, v.immagini);
 });
 
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); controls.handleResize(); });

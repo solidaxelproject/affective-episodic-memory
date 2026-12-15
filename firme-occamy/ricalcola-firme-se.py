@@ -28,8 +28,8 @@ import urllib.request
 import numpy as np
 import torch
 
-sys.path.insert(0, "/data/memoria-episodica-affettiva")
-sys.path.insert(0, "/data/memoria-episodica-affettiva/engrammi")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # 10/12: repo del file (anche worktree)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "engrammi"))
 import firma_se as F  # noqa: E402
 import memoria  # noqa: E402
 import prepara_messaggi as T  # noqa: E402  (pulisci, contesto_di: gli stessi del tagging)
@@ -41,6 +41,10 @@ VETTORI = os.environ.get("VETTORI_FIRMA", "/data/jspace/out-occamy/vettori-lettu
 VECCHIE = f"{QUI}/letture-v3.pt"          # firma vecchia (51 assi) dei 600 messaggi non nodo di settembre
 STATS_VECCHIE = "/data/memoria-episodica-affettiva/stats-emo-v2.pt"
 STATS = os.environ.get("STATS_SE", "/data/memoria-episodica-affettiva/stats-firma-se.pt")
+# 10/12 (PIANO-AGENTE-QWEN4, D2t e D8): VOCI_DA = letture di un altro modello: stesse voci (lista congelata), niente meta
+# scritto; STATO_LUX = "stato" di /lux-read (Qwen4: "intero"); QUOTA_FORTE = quota dei forti da tenere (FORTE_DELTA)
+VOCI_DA = os.environ.get("VOCI_DA")
+STATO_LUX = os.environ.get("STATO_LUX")
 ENG = "/data/memoria-episodica-affettiva/engrammi"   # 1.20.0: dal meta del Lux (prima memoria.db)
 LUX_DIR = os.environ.get("LUX_DIR")
 sys.path.insert(0, ENG)
@@ -68,7 +72,21 @@ def contesto(chat, ts):
 
 
 def voci():
-    """tutti i nodi + tutti i messaggi della chat che non sono nodi (il campione della quota)"""
+    """tutti i nodi + tutti i messaggi della chat che non sono nodi (il campione della quota); con VOCI_DA le voci
+    lette per l'altro modello, testi dal meta e dalla chat di oggi (nodi tolti da allora: fuori)"""
+    if VOCI_DA:
+        f = torch.load(VOCI_DA, weights_only=False)
+        ricordi = json.load(open(META))["ricordi"]
+        chat = carica_chat()
+        per_ts = {chiave("campione", -1, u): (u, t) for u, t in chat}
+        v = []
+        for c in list(f["D"]) + list(f["soli"]):
+            tipo, x = c.split(":", 1)
+            if tipo == "nodo" and x in ricordi:
+                v.append(("nodo", int(x), float(ricordi[x]["ts"]), ricordi[x]["testo"]))
+            elif tipo == "campione" and c in per_ts:
+                v.append(("campione", -1, *per_ts[c]))
+        return sorted(v, key=lambda x: (x[2], x[1])), chat
     m = json.load(open(META))
     if m.get("formato_firma"):   # 1.26.0 (PIANO-FIRMA-IN-CHIARO.md): scrive z, il meta e' in chiaro: fuori uso, prima di leggere
         sys.exit(f"{META}: firme in chiaro ({m['formato_firma']}), questo script scrive z: fuori uso dalla 1.26.0")
@@ -96,6 +114,7 @@ def salva(fatto):
 
 
 def leggi():
+    F.usa(VETTORI, STATO_LUX)
     v, chat = voci()
     mod = modello_server()
     if os.path.exists(LETTURE):
@@ -104,7 +123,7 @@ def leggi():
             f"{LETTURE}: di un altro lettore o di prima delle differenze"
     else:
         fatto = {"modello": mod, "strati": F.STRATI, "D": {}, "soli": {},
-                 "mu_somma": np.zeros((len(F.STRATI), 2048)), "mu_n": 0}
+                 "mu_somma": 0, "mu_n": 0}   # 10/12: la larghezza la da' la prima lettura (Qwen4: 8192)
     log.info("lettore %s (%s), %d voci (%d nodi), gia' lette %d", URL, mod, len(v),
              sum(1 for x in v if x[0] == "nodo"), len(fatto["D"]) + len(fatto["soli"]))
     t0, nuovi = time.time(), 0
@@ -150,7 +169,7 @@ def quota_vecchia():
 def calcola():
     """-> (nuove {nid: (firma, dominante, salienza)}, statistiche, resoconto). Puro: stesse letture, stessi numeri."""
     f = torch.load(LETTURE, weights_only=False)
-    F.usa(VETTORI)
+    F.usa(VETTORI, STATO_LUX)
     assi, _ = F.vettori()
     v, _ = voci()
     mancano = [x for x in v if chiave(*x[:3]) not in f["D"] and chiave(*x[:3]) not in f["soli"]]
@@ -174,15 +193,20 @@ def calcola():
         if tipo == "nodo":
             firma = {a: round(float(z[j]), 3) for j, a in enumerate(assi)}
             nuove[nid] = (firma, memoria.dominante(firma), float(s))   # 09/11: come firma_subito
+    q_forte = float(os.environ.get("QUOTA_FORTE", 0))   # 10/12: FORTE_DELTA con la stessa quota di forti
+    forte_delta = float(np.quantile(sal[campione], 1 - q_forte)) - soglia if q_forte else None
     stats = {"versione": 2, "assi": assi, "strati": F.STRATI, "vettori": VETTORI,
              "fonti": torch.load(VETTORI, weights_only=False)["fonte"],
              "lettore": f["modello"], "n": len(X), "mean": torch.tensor(mean), "M2": torch.tensor(M2),
              "mu": {l: torch.tensor(mu[i]) for i, l in enumerate(F.STRATI)}, "soglia": soglia,
-             "quota": quota, "soglia_vecchia": SOGLIA_VECCHIA, "chat": os.path.basename(CHAT)}
+             "quota": quota, "soglia_vecchia": SOGLIA_VECCHIA, "chat": os.path.basename(CHAT),
+             **({"forte_delta": forte_delta, "quota_forte": q_forte} if q_forte else {}),
+             **({"stato": STATO_LUX} if STATO_LUX else {})}
     res = {"n": len(X), "n_campione": int(campione.sum()), "senza_contesto": len(f["soli"]), "quota": quota,
            "n_vecchio": n_vecchio, "soglia": soglia, "quota_nuova": float((sal[campione] >= soglia).mean()),
            "nodi_sotto": int(sum(1 for x in nuove.values() if x[2] < soglia)),
            "quota_forte": float((sal[campione] >= soglia + 1.0).mean()),   # FORTE_DELTA di firma_subito
+           "Z": dict(zip(chiavi, Z)),
            "sal_su_soglia": np.percentile(sal[campione] / soglia, [50, 90, 99]).tolist()}
     return nuove, stats, res
 
@@ -230,13 +254,45 @@ def scrivi(dry):
     return res
 
 
+def solo_statistiche():
+    """10/12 (PIANO-AGENTE-QWEN4, D2t): statistiche del modello in un file NUOVO (STATS_SE obbligatoria), meta mai toccato"""
+    if "STATS_SE" not in os.environ or os.path.exists(STATS):
+        sys.exit("--solo-statistiche: STATS_SE obbligatoria e su un file che non esiste")
+    _, stats, res = calcola()
+    torch.save(stats, STATS)
+    log.info("STATISTICHE: %s n=%d soglia %.3f forte_delta %s lettore %s", STATS, stats["n"], stats["soglia"],
+             stats.get("forte_delta"), stats["lettore"])
+    return res
+
+
+def confronta(altre_letture, altri_vettori):
+    """10/12 (D9): correlazione per asse fra le firme (z sulla propria popolazione) di questo modello e di un altro,
+    sulle voci comuni; altre_letture/altri_vettori = quelli dell'altro modello (stessi assi)"""
+    global LETTURE, VETTORI
+    _, _, a = calcola()
+    LETTURE, VETTORI = altre_letture, altri_vettori
+    _, _, b = calcola()
+    comuni = sorted(set(a["Z"]) & set(b["Z"]))
+    A, B = np.stack([a["Z"][c] for c in comuni]), np.stack([b["Z"][c] for c in comuni])
+    assi = torch.load(VETTORI, weights_only=False)["assi"]
+    r = {asse: float(np.corrcoef(A[:, j], B[:, j])[0, 1]) for j, asse in enumerate(assi)}
+    dom = float(np.mean(A.argmax(1) == B.argmax(1)))
+    return {"voci": len(comuni), "r_per_asse": r, "dominante_uguale": dom}
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--leggi", action="store_true")
     p.add_argument("--scrivi", action="store_true")
     p.add_argument("--dry", action="store_true")
+    p.add_argument("--solo-statistiche", action="store_true")
+    p.add_argument("--confronta", nargs=2, metavar=("LETTURE_ALTRE", "VETTORI_ALTRI"))
     a = p.parse_args()
     if a.leggi:
         leggi()
     if a.scrivi:
         scrivi(a.dry)
+    if a.solo_statistiche:
+        solo_statistiche()
+    if a.confronta:
+        print(json.dumps(confronta(*a.confronta), ensure_ascii=False, indent=1))

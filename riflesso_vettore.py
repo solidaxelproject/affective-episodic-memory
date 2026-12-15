@@ -7,6 +7,7 @@ import threading
 import time
 import urllib.request
 import ponte
+import profilo
 import steering
 import riflesso_stato as S
 import riflesso_comune as C
@@ -50,6 +51,11 @@ def _forza(codice, emo):
     except Exception as e:
         C._diario({"lux": f"forza non letta: {e}"})
         return None
+
+
+def _usa_profilo():
+    """10/12 (PIANO-AGENTE-QWEN4, fase 0): lo steering coi file del modello in servizio; profilo.Mancante = niente vettore"""
+    steering.usa(profilo.attivo(ponte.URL))
 
 
 def _dose(emo, forza, fattore=1.0):
@@ -170,7 +176,7 @@ def _scaduto(chi=None):
     try:
         up = http.client.HTTPConnection(*S.UPSTREAM, timeout=3)
         up.request("GET", "/slots")
-        occupato = json.loads(up.getresponse().read())[0].get("is_processing")
+        occupato = any(s.get("is_processing") for s in json.loads(up.getresponse().read()))   # anche la sintesi (slot 1)
         up.close()
     except Exception:
         occupato = True    # server irraggiungibile/carico: non sparare al buio

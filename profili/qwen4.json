@@ -1,0 +1,12 @@
+{
+  "nome": "qwen4",
+  "lettore": "/data/gguf/qwen4-35b-a3b/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+  "larghezza": 8192,
+  "stato": "intero",
+  "via_strato": 22,
+  "traduzione": "engrammi/via-emotiva/traduzione-qwen4.npz",
+  "stats_firma": "/data/memoria-episodica-affettiva/stats-firma-se-qwen4.pt",
+  "steering_out": "/data/jspace/out-qwen4",
+  "dosi": "/data/memoria-episodica-affettiva/research/long-context/9-steering-qwen4/DOSI-EMOZIONI.md",
+  "diadi_griglia": false
+}

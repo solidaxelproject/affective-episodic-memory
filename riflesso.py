@@ -40,6 +40,7 @@ import riflesso_metadati as MD
 import riflesso_via_emotiva as RVE
 import riflesso_memoria as M
 import riflesso_cache as CA
+import riflesso_immagini as IM
 import riflesso_riepilogo as RP
 
 PORTA = 8091
@@ -96,6 +97,17 @@ def _memoria_b_notte():
     C._diario({"riepilogo": f"memoria B: {esito}"})
 
 
+def _nello_slot0(path, body):
+    """-np 2 (piano syncache, fase E di PIANO-AGENTE-QWEN4): ogni richiesta di Hermes nello slot 0, lo slot 1 e' della
+    sintesi; senza id_slot il server sceglie lo slot da solo"""
+    if not path.split("?")[0].endswith("completions"):
+        return body
+    try:
+        return json.dumps({**json.loads(body), "id_slot": 0}).encode()
+    except (ValueError, TypeError):
+        return body
+
+
 class Proxy(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -129,6 +141,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 S._vettore_lock.release()
 
     def _manda(self, body, flusso):
+        body = _nello_slot0(self.path, body)
         up = http.client.HTTPConnection(*S.UPSTREAM, timeout=600)
         if flusso == "pensatoio":
             with S._cw_lock:     # o la chat ci trova fra i vivi e ci taglia, o noi vediamo lo slot suo
@@ -138,6 +151,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                     return
                 up.connect()
                 S._pens_vivi.append(up.sock)
+                B._segna_pensatoio()
                 S._punto[flusso] = VT._orologio(flusso)
         sock = up.sock
         resp = None
@@ -196,6 +210,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 pass
             if sock in S._pens_vivi:
                 S._pens_vivi.remove(sock)
+                B._segna_pensatoio()
         # fine stream: specchio del KV in RAM (thread: mai in mezzo alla chat)
         if resp is not None and resp.status == 200 and ("completion" in self.path or "/v1/chat" in self.path):
             if flusso == "chat":
@@ -223,7 +238,10 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         except Exception as e:
             C._diario({strumento.__name__: f"rotta: {e}"})
             testo = M.R_GIU
-        b = json.dumps({"testo": testo}, ensure_ascii=False).encode()
+        p = IM.parti(testo)   # 1.27.0 (D9): il ricordo-immagine anche a qlux, come parti (testo resta per i vecchi plugin)
+        if IM.MARCA in testo:   # mai la riga-immagine cruda all'agente
+            testo = p if isinstance(p, str) else IM.testo(p)
+        b = json.dumps({"testo": testo, **({"parti": p} if isinstance(p, list) else {})}, ensure_ascii=False).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b)))
@@ -249,6 +267,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self._inoltrato = self._esito = self._salva = self._senza = self._hermes = None   # keep-alive: piu' richieste
         self._altro = False
         self._siti = ()   # 1.24.0: i siti letti nel turno, per la riga dell'agente nella coda di firma
+        self._immagini = []   # 1.27.0: le immagini del turno, per la riga dell'agente nella coda di firma
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/memorinvolontaria":   # 09/11: il plugin di Hermes, mai inoltrato al 35B
             self._ricordo(body)
@@ -263,9 +282,15 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         S._ultima_richiesta[0] = arrivo   # 14/11: la quiete per la copia su disco delle cache
         chat = self.path.split("?")[0].endswith("/chat/completions")   # issue #3 punto E
         if chat:
+            try:   # 1.27.0 (l'utente 12-13/12): immagini ridotte e a 16 bit (D12), quelle del turno per la firma
+                body, self._immagini = IM.normalizza(body, lambda m, msgs: FO._e_ricordo(m, FO._ids_ricordo(msgs)))
+            except Exception as e:
+                self._immagini = []
+                C._diario({"immagini": f"non preparate: {e}"})
             try:
                 d0 = json.loads(body)
                 ultimo = next((m.get("content") for m in reversed(d0.get("messages", [])) if m.get("role") == "user"), None)
+                ultimo = ultimo if ultimo is None or isinstance(ultimo, str) else IM.testo(ultimo)   # 1.27.0: le stringhe come prima
             except Exception:
                 pass
         # --- doppia CW (19/07): riconosci il flusso, scambia le cache.
@@ -303,7 +328,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 with S._altro_lock:
                     S._altro_in_volo[0] -= 1
             try:
-                FI._accoda_firma(flusso, ultimo, arrivo, self._esito, self._siti)
+                FI._accoda_firma(flusso, ultimo, arrivo, self._esito, self._siti, self._immagini)
             except Exception as e:
                 C._diario({"firma": f"coda non scritta: {e}"})   # mai toccare la parola dell'agente
             try:
@@ -334,6 +359,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                             break
                         time.sleep(3)
                 with S._cw_lock:
+                    CA._controlla_server()   # 12/12: server ripartito = slot vuoto, la CW si ricarica dal disco
                     if flusso == "pensatoio" and S._chat_in_volo[0]:
                         continue    # la chat e' arrivata nel frattempo: di nuovo in attesa
                     if flusso == "pensatoio":
@@ -375,12 +401,16 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         coda = []   # PENSATOIO_DOVE passa nel blocco metadati (M3, l'utente 10/11)
         avviso = None
         if chat:
-            # oltre 100k l'avviso di spazio, in coda, solo al pensatoio (K17); la chat ha lo switch (K4)
-            if flusso == "pensatoio" and S._tok_cw[flusso] > S.SOGLIA_CW and not S._avvisato_cw[flusso]:
-                avviso = (
-                    "[avviso di spazio: questo flusso di pensiero ha superato i "
-                    "100mila token e la finestra si sta riempiendo: tutto rallenta. "
-                    "È il momento di tirare le fila e chiudere il pensiero.]")
+            # oltre AVVISO_PENSATOIO l'avviso di spazio, in coda, solo al pensatoio (K17); la chat ha lo switch (K4).
+            # R39 (l'utente 10/12 sera): oltre AVVISO_PENSATOIO_2 il secondo, una volta (dal salto sotto 85k solo lui)
+            if flusso == "pensatoio" and S._tok_cw[flusso] > S.AVVISO_PENSATOIO_2 and S._avvisato_cw[flusso] < 2:
+                avviso, livello = "tra 10000 token finisco lo spazio per conservare questa riflessione", 2   # testo: l'utente 10/12 sera
+            elif flusso == "pensatoio" and S._tok_cw[flusso] > S.AVVISO_PENSATOIO and S._avvisato_cw[flusso] < 1:
+                avviso, livello = (
+                    "[avviso di spazio: questo flusso di pensiero ha superato gli "   # testo: l'utente 10/12
+                    "85mila token e la finestra si sta riempiendo: tutto rallenta. "
+                    "È il momento di tirare le fila e chiudere il pensiero.]"), 1
+            if avviso:
                 coda.append(avviso)
         # MEMORIA INVOLONTARIA: DOPO lo scambio CW (il prefill colorato deve finire
         # nella cache giusta).
@@ -403,8 +433,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             try:
                 body, messi = MD._code(body, coda)
                 if messi and avviso:
-                    S._avvisato_cw[flusso] = True
-                    C._diario({"cw": f"avviso 100k -> {flusso} ({S._tok_cw[flusso]} tok)"})
+                    S._avvisato_cw[flusso] = livello
+                    C._diario({"cw": f"avviso di spazio -> {flusso} ({S._tok_cw[flusso]} tok)"})
             except Exception:
                 pass
         self._inoltra(body, flusso, fuori.get("vettore") if chat else None)
@@ -413,6 +443,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 if __name__ == "__main__":
     B._segna_fase("")   # una fase rimasta da un riflesso morto a meta' risposta non resta accesa
     B._segna_volo()     # idem il conteggio delle richieste in volo (lo script dello switch lo aspetta a 0)
+    B._segna_pensatoio()   # 14/12: idem gli stream del pensatoio (il pulsante della notturna lo legge)
     # igiene all'avvio: qualunque vettore orfano di run precedenti muore qui
     try:
         VT.calma()
@@ -424,6 +455,9 @@ if __name__ == "__main__":
         MD.PENSATOIO_DIR.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
+    # Schemi fase 4 (l'utente 14/12, S13): registro dei turni veri in schemi/turni/ (PIANO-SCHEMI-FASE4.md); prima della sentinella, se no ogni suo giro sarebbe un turno
+    import traccia
+    traccia.accendi("riflesso")
     threading.Thread(target=VT._sentinella, daemon=True).start()   # spegne il vettore quando l'utente spegne i vettori
     print(f"riflesso in ascolto su :{PORTA} -> {S.UPSTREAM[0]}:{S.UPSTREAM[1]} "
           f"(vettori: {'SÌ' if C.vettori_attivi() else 'spenti dalla dashboard'}, dose del punto 7 nel ragionamento, "

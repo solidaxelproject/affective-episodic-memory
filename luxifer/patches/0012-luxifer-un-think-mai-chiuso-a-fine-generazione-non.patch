@@ -1,0 +1,55 @@
+From c353da9a32087b37f04b18face850cb6ecbdfaeb Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 12/12] luxifer: un <think> mai chiuso a fine generazione (non
+ per limite) e senza testo ne' strumenti diventa la risposta (13/12)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/server/server-task.cpp | 8 ++++++++
+ tools/server/server-task.h   | 3 +++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/tools/server/server-task.cpp b/tools/server/server-task.cpp
+index 54c4ae5f6..38191399e 100644
+--- a/tools/server/server-task.cpp
++++ b/tools/server/server-task.cpp
+@@ -162,7 +162,15 @@ common_chat_msg task_result_state::update_chat_msg(
+         std::vector<common_chat_msg_diff> & diffs,
+         bool filter_tool_calls) {
+     auto msg_prv_copy = chat_msg;
++    testo_generato += added.text;
+     auto new_msg = is_partial ? chat_session.feed(added) : chat_session.finish(added);
++    // luxifer (13/12): il modello ha finito dentro un <think> mai chiuso, senza testo e senza strumenti: quel
++    // "ragionamento" e' la risposta (Qwen4 a volte risponde senza chiudere il pensiero; Hermes vedeva una risposta
++    // vuota e ritentava a vuoto). Il ragionamento resta (i diff crescono soltanto), il testo prende la stessa stringa
++    if (!is_partial && !troncato && new_msg.content.empty() && new_msg.tool_calls.empty() && !new_msg.reasoning_content.empty()
++            && testo_generato.find("</think>") == std::string::npos) {
++        new_msg.content = new_msg.reasoning_content;
++    }
+     if (!new_msg.empty()) {
+         new_msg.set_tool_call_ids(generated_tool_call_ids, gen_tool_call_id);
+         chat_msg = new_msg;
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index 3f679fdef..b09bad563 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -147,6 +147,8 @@ struct task_result_state {
+     std::vector<common_chat_msg_diff> diffs;
+     common_chat_session chat_session; // owns all parsing for this generation
+     common_chat_msg chat_msg;
++    std::string testo_generato; // luxifer (13/12): per riconoscere un <think> mai chiuso
++    bool troncato = false;      // luxifer (13/12): fine per limite di token, non del modello
+     std::vector<std::string> generated_tool_call_ids;
+     std::unordered_set<size_t> sent_tool_call_names;
+ 
+@@ -473,6 +475,7 @@ struct server_task_result_cmpl_final : server_task_result {
+ 
+     virtual void update(task_result_state & state) override {
+         is_updated = true;
++        state.troncato = stop == STOP_TYPE_LIMIT;
+         oaicompat_msg = state.update_chat_msg(content, false, oaicompat_msg_diffs);
+ 
+         oai_resp_id = state.oai_resp_id;
+-- 
+2.43.0

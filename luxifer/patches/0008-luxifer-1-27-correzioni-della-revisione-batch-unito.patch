@@ -1,0 +1,86 @@
+From cc44c3503cd82c0b5b0e55b5175d6ddd9b56fbfe Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 08/12] luxifer 1.27: correzioni della revisione (batch unito
+ senza chiavi, impronta solo di immagini singole, niente file con valori non
+ finiti, .tmp per processo, niente video in /lux-read)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/mtmd/mtmd.cpp             | 17 +++++++++++++++--
+ tools/server/server-context.cpp |  4 ++--
+ 2 files changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index 4a64ee11d..8bd09b667 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -19,6 +19,10 @@
+ #   define NOMINMAX
+ #endif
+ #include <windows.h>
++#include <process.h>
++#define getpid _getpid
++#else
++#include <unistd.h>   // getpid (luxifer 1.27)
+ #endif
+ 
+ #include <algorithm>
+@@ -2157,7 +2161,7 @@ struct mtmd_tokenizer {
+                 image_tokens->batch_f32 = std::move(batch_f32);
+                 image_tokens->id = bitmaps[0]->id; // optional
+                 const auto & px = bitmaps[0]->get_ro_buf();   // luxifer 1.27 (12/12): chiave dell'archivio
+-                if (!px.empty() && !bitmaps[0]->is_audio) {
++                if (!px.empty() && !bitmaps[0]->is_audio && bitmaps.size() == 1 && !bitmaps[0]->is_video_frame()) {
+                     image_tokens->id_pixel = hash_sha256_hex(px.data(), px.size());
+                 }
+ 
+@@ -2770,6 +2774,10 @@ static void lux_emb_scrivi(const std::string & f, const mtmd_image_tokens * it,
+         float m = 0.0f;
+         for (size_t i = 0; i < n_embd; i++) {
+             m = std::max(m, std::fabs(x[r * n_embd + i]));
++            if (!std::isfinite(x[r * n_embd + i])) {
++                LOG_WRN("lux-img: vettori non finiti, %s non scritto\n", f.c_str());
++                return;
++            }
+         }
+         scale[r] = m > 0.0f ? m / 127.0f : 1.0f;
+         for (size_t i = 0; i < n_embd; i++) {
+@@ -2777,7 +2785,7 @@ static void lux_emb_scrivi(const std::string & f, const mtmd_image_tokens * it,
+         }
+     }
+     const uint32_t h[5] = { 1, it->nx, it->ny, (uint32_t) n_tok, (uint32_t) n_embd };
+-    const std::string t = f + ".tmp";
++    const std::string t = f + "." + std::to_string(getpid()) + ".tmp";   // due server sulla stessa cartella
+     FILE * fp = fopen(t.c_str(), "wb");
+     if (!fp) {
+         LOG_WRN("lux-img: non posso scrivere %s\n", t.c_str());
+@@ -4697,6 +4705,11 @@ static int32_t mtmd_batch_encode_impl(mtmd_batch * batch) {
+ 
+     // represent the whole batch as one single chunk
+     mtmd::input_chunk_ptr batch_chunk(mtmd_input_chunk_copy(batch->entries[0]));
++    if (batch_chunk->tokens_image && batch->entries.size() > 1) {
++        // luxifer 1.27: un batch di piu' immagini non ha un file dei vettori suo (le misure sono della prima)
++        batch_chunk->tokens_image->id.clear();
++        batch_chunk->tokens_image->id_pixel.clear();
++    }
+     if (batch_chunk->tokens_image) {
+         auto & b0_f32 = batch_chunk->tokens_image->batch_f32;
+         // copy all entries from other chunks into the first chunk's batch_f32
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index b7a04c7a9..e7e6e0a23 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -7003,8 +7003,8 @@ void server_routes::init_routes() {
+             auto w = mtmd_helper_bitmap_init_from_buf(ctx_server.mctx, (const unsigned char *) byte.data(), byte.size(), false, opt);
+             mtmd::bitmap_ptr bmp(w.bitmap);
+             mtmd_helper::video_ptr vid(w.video_ctx);
+-            if (!bmp) {
+-                rifiuta("`immagine`: unreadable image");
++            if (!bmp || vid) {
++                rifiuta("`immagine`: unreadable image (video not supported)");
+                 return res;
+             }
+             const std::string testo = std::string(get_media_marker()) + content;   // il segnaposto con cui il server ha creato mctx
+-- 
+2.43.0

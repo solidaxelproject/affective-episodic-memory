@@ -23,7 +23,7 @@ from codice_ricordo import codice  # noqa: E402,F401  (B7, P4: un solo posto; lo
 # VERSIONE MAJOR.MINOR.PATCH (11/10): MAJOR = formato dei dati incompatibile (lo stato dei rinforzi non si
 # porta), MINOR = ricostruzione con regole nuove (taglio, vettori) o funzione nuova, PATCH = correzione che non
 # cambia i dati. Ogni versione ha la sua cartella: le vecchie restano.
-VERSIONE = "1.25.0"   # 1.3.0: codice dei ricordi; 1.4.0: vettori L29 degli engrammi (lux-l29.npz, tolti 14/11: nessuno li leggeva); 1.5.0: aggiungi();
+VERSIONE = "1.27.0"   # 1.3.0: codice dei ricordi; 1.4.0: vettori L29 degli engrammi (lux-l29.npz, tolti 14/11: nessuno li leggeva); 1.5.0: aggiungi();
 # 1.6.0 (15/10): vettori bge-m3 in float16 su disco e in RAM (misurato sul Lux dell'agente: scarto coseni max 1.4e-4,
 # richiamo identico su 94/94 indizi); il coseno si calcola a blocchi riportati in float32
 # 1.7.0 (15/10): taglio per lingua (taglia.py: le frasi inglesi sicure vanno a en_core_web_lg); costruisci()
@@ -72,8 +72,9 @@ VERSIONE = "1.25.0"   # 1.3.0: codice dei ricordi; 1.4.0: vettori L29 degli engr
 # fiducia per sito (conferme da fonte certa, smentite dalle correzioni), correggicordo; dati identici alla 1.23.0
 # 1.25.0 (l'utente 14/11, interfase 3-4, PIANO-INTERFASE-34-DIVISIONE-LUX.md): codice diviso in moduli; formato a blocchi
 # (V, sal_F, C0 in lux-<nome>-<prima riga>.npy, A int32 su disco); contenuto identico alla 1.24.0 (da_precedente)
+# 1.27.0 (l'utente 12-13/12, PIANO-1.27-IMMAGINI.md): ricordi-immagine (engrammi visivi, archi {visivo}, archivio engrammi/lux-immagini)
 DIR = os.environ.get("LUX_DIR", f"/data/memoria-episodica-affettiva/engrammi/lux-{VERSIONE}")
-PRECEDENTE = "/data/memoria-episodica-affettiva/engrammi/lux-1.24.0"   # da qui costruisci() riprende i vettori gia' calcolati, da_precedente() copia
+PRECEDENTE = "/data/memoria-episodica-affettiva/engrammi/lux-1.26.0"   # da qui costruisci() riprende i vettori gia' calcolati, da_precedente() copia
 CAMPI = ("dominante", "fonte", "cattura", "salienza", "voluto", "siti")   # 1.20.0: in ricordi[nid] con testo e firma; 1.24.0: siti
 NPZ, META, STATO = f"{DIR}/lux.npz", f"{DIR}/lux-meta.json", f"{DIR}/lux-stato.npz"
 CRESCITA_PIENA = 100.0   # S/S0 a cui la facilita' tocca il tetto
@@ -88,6 +89,17 @@ CORREGGE = "corregge"   # 1.11.0: parametro dell'arco che lega una correzione al
 FONTE = "fonte"   # parametro dell'arco che lega un sito (engramma) al primo engramma di un suo ricordo
 FONTE_CERTA = "@utente:localhost"   # D5: certa dall'inizio (campo fonte dei suoi messaggi)
 FIDUCIA_W0, FIDUCIA_G, FIDUCIA_D, FIDUCIA_CERTA = 0.1, 0.2, 0.5, 0.5   # partenza, conferma (RW), smentita, soglia
+# 1.27.0 (l'utente 12-13/12, PIANO-1.27-IMMAGINI.md): ricordi-immagine. L'engramma visivo ha come testo MARCA + impronta
+# dei pixel (= riflesso_immagini.MARCA, D9) e vettore zero; l'arco {visivo} (D11) lo lega al primo engramma dei ricordi legati
+MARCA = "\x1eimg:"
+VISIVO = "visivo"
+
+
+def visivo(testo):
+    """1.27.0: testo di un engramma o di un ricordo visivo"""
+    return isinstance(testo, str) and testo.startswith(MARCA)
+
+
 CONFERMA_QUOTA = 0.5   # D2: sovrapposizione minima, nei due versi, perche' due ricordi dicano la stessa cosa
 SOGLIA_RICHIAMO = 0.2   # sotto: nessun ricordo, nessun turno del tool (taratura_soglia.py, 11/10: negativi max 0.177, positivi giusti min 0.268)
 VTIPO = np.float16   # 1.6.0
@@ -144,7 +156,8 @@ PONTE_W0, PONTE_W_CATTURA = 0.1, 0.2   # B2: peso alla nascita (provvisorio); B3
 PONTE_G, PONTE_D = 0.2, 0.05   # B3: guadagno del rinforzo forte-forte; B6: perdita col ramo discendente della U
 PONTI_PER_RICHIAMO = 2   # B1: k, scelta di sparsita'
 PONTE_CALO, PONTE_PROTETTI, PONTE_W_MIN = 0.82, 0.2, 0.05   # B4: de Vivo 2017, taglio
-TRADUZIONE_L29 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "via-emotiva", "traduzione-l29.npz")
+# 10/12 (PIANO-AGENTE-QWEN4): il Lux non sa il modello in servizio: la traduzione del modello la dice la unit
+TRADUZIONE_L29 = os.environ.get("VIA_EMOTIVA_TRADUZIONE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "via-emotiva", "traduzione-l29.npz")
 INVERSO = {}
 for _k, _v in T.PREPOSIZIONI.items():   # forma canonica: la prima della tabella (di, non d'; a, non ad; tra, non fra)
     INVERSO.setdefault(_v, _k)

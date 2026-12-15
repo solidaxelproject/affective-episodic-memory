@@ -10,6 +10,7 @@ Due letture equivalenti:
                                      media; somma del messaggio = differenza delle somme. 34 letture.
   firma_hf(s, contesto, messaggio)   col modello HF (mixed35b), un forward con tutti gli strati: per la rifirma (B3).
 B5b (01/11): tutti gli strati in una decodifica ("layers" di /lux-read): 3 letture a firma invece di 34."""
+import base64
 import json
 import urllib.request
 
@@ -20,13 +21,15 @@ VETTORI = "/data/jspace/out-occamy/vettori-firma.pt"   # 09/11 (PIANO-FIRMA-44-A
 STRATI = list(range(15, 32))
 CTX_TOK = 320    # come tagging35b (MAX_TOK): ultimi 320 token del contesto, primi 320 del messaggio
 MSG_TOK = 320
+STATO = None   # 10/12 (PIANO-AGENTE-QWEN4): "stato" di /lux-read del modello in servizio (Qwen4: "intero"), da usa()
 _v = {}
 
 
-def usa(percorso):
+def usa(percorso, stato=None):
     """09/11 (PIANO-FIRMA-44-ASSI, revisione dei danni): i vettori della firma sono quelli scritti nelle statistiche;
     cambiano insieme, mai 44 vettori con statistiche a 24"""
-    global VETTORI
+    global VETTORI, STATO
+    STATO = stato
     if percorso != VETTORI:
         VETTORI = percorso
         _v.clear()
@@ -85,10 +88,13 @@ def _primo_intero(url, contesto):
     return contesto
 
 
-def _somme(url, testo, n_atteso):
+def _somme(url, testo, n_atteso, immagine=None, prima=""):
     """somma di ogni strato 15-31 sui token del testo, in doppia precisione e in una sola decodifica ("layers" e
-    "somme" di luxifer, B5b): la firma sottrae somme grandi, dalle medie float32 l'arrotondamento si vedeva (2.5e-4)"""
-    r = _post(url, "/lux-read", {"content": testo, "layer": STRATI[0], "layers": STRATI[1:], "somme": True})
+    "somme" di luxifer, B5b): la firma sottrae somme grandi, dalle medie float32 l'arrotondamento si vedeva (2.5e-4).
+    1.27.0: immagine = byte PNG, letta dopo prima e prima del testo (/lux-read "immagine", "prima")"""
+    r = _post(url, "/lux-read", {"content": testo, "layer": STRATI[0], "layers": STRATI[1:], "somme": True,
+                                 **({"stato": STATO} if STATO else {}),
+                                 **({"immagine": base64.b64encode(immagine).decode(), "prima": prima} if immagine is not None else {})})
     if "sums" not in r:
         raise RuntimeError("il server non da' le somme di piu' strati (\"layers\" e \"somme\" di /lux-read)")
     if n_atteso is not None and r["n_tokens"] != n_atteso:
@@ -132,6 +138,29 @@ def diff_server(contesto, messaggio, url, mu=None):
         h_ctx = (sc[l] - h0[l]) / (len(tc) - 1) if len(tc) > 1 else h0[l]
         diff[l] = h_msg - h_ctx
     return diff
+
+
+def diff_server_immagine(contesto, immagine, url, mu=None):
+    """1.27.0 (l'utente 12/12, D2 di PIANO-1.27-IMMAGINI): la differenza di diff_server con l'immagine (byte PNG) al posto
+    del messaggio: contesto + "\\n" + immagine meno contesto, pozzo fuori; senza contesto immagine - mu"""
+    if contesto:
+        contesto = _primo_intero(url, _taglia(url, contesto, CTX_TOK, coda=True).rstrip())
+    if not contesto:
+        if mu is None:
+            raise ValueError("senza contesto serve mu (statistiche di B3)")
+        m, n = _somme(url, "", None, immagine)
+        return {l: m[l] / n - np.asarray(mu[l], np.float64) for l in STRATI}
+    tc = tokens(url, contesto)
+    if tokens(url, contesto + "\n")[:len(tc)] != tc:
+        raise ValueError("i token del contesto non sono un prefisso di quelli di contesto + a capo")
+    pozzo = _post(url, "/detokenize", {"tokens": tc[:1]})["content"]
+    if tokens(url, pozzo) != tc[:1]:
+        raise ValueError("il primo token del contesto non si rilegge da solo")
+    su, nu = _somme(url, "", None, immagine, prima=contesto + "\n")
+    sc, _ = _somme(url, contesto, len(tc))
+    h0, _ = _somme(url, pozzo, 1)
+    return {l: (su[l] - sc[l]) / (nu - len(tc)) - ((sc[l] - h0[l]) / (len(tc) - 1) if len(tc) > 1 else h0[l])
+            for l in STRATI}
 
 
 def _firma_per_strato(contesto, messaggio, url, mu=None):

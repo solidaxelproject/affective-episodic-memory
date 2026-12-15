@@ -61,6 +61,7 @@ class Lux(RC.Ricombina, FO.Fonti):
         self.pronti = {}   # 1.12.0: ricordo -> (spinta, ora) lasciata dalle consegne. ponytail: solo RAM, si perde al
         # riavvio del servizio (effetto di ore); su disco se servira' sopravvivere ai riavvii
         self.corregge, self.corretto_da = {}, {}   # correzione -> ricordo corretto, e al contrario
+        self.legati_di, self.immagini_di = {}, {}   # 1.27.0 (D11): ricordo-immagine -> ricordi legati, e al contrario
         self.siti_di, self.ricordi_di_sito = {}, {}   # 1.24.0: ricordo -> siti (chiave del dominio), e al contrario
         for j in np.nonzero(~self.vivi)[0].tolist():
             r, _, a, _, p0, n = self.A[j].tolist()
@@ -68,11 +69,18 @@ class Lux(RC.Ricombina, FO.Fonti):
                 o = self.da_codice[B.param_testo(int(self.P[p0 + 1]), self.altri)]
                 self.corregge[r] = o
                 self.corretto_da.setdefault(o, []).append(r)
+            elif n == 2 and B.param_testo(int(self.P[p0]), self.altri) == B.VISIVO:
+                o = self.da_codice[B.param_testo(int(self.P[p0 + 1]), self.altri)]
+                self.legati_di.setdefault(r, set()).add(o)
+                self.immagini_di.setdefault(o, set()).add(r)
             elif n == 1 and B.param_testo(int(self.P[p0]), self.altri) == B.FONTE:
                 s = B.chiave(self.testi[a])
                 self.siti_di.setdefault(r, []).append(s)
                 self.ricordi_di_sito.setdefault(s, set()).add(r)
         self.errati = set(self.corretto_da)
+        self.visivi = {t[len(B.MARCA):]: i for i, t in enumerate(self.testi) if B.visivo(t)}   # 1.27.0 (D16)
+        self.ricordi_img = {n for n, r in self.ricordi.items() if B.visivo(r.get("testo"))}
+        self.eterni = np.isin(self.A[:, 0], list(self.ricordi_img))   # D17
         # 1.19.0 (l'utente 11/11, PIANO-1.19-VIA-EMOTIVA): profilo emotivo del ricordo = C0 medio per arco, z sulla
         # popolazione dei ricordi (come T1e: i numeri decisi sono misurati su C0)
         rid = self.A[self.vivi, 0].astype(np.int64)   # 1.24.0: solo archi vivi (gli archi dei siti non diluiscono)
@@ -146,6 +154,7 @@ class Lux(RC.Ricombina, FO.Fonti):
         moltiplica S per ~5: il tetto arriva in 3-4 richiami). Appena nato = 1: la soglia tarata l'11/10 resta valida"""
         oggi = LUX.orologio() if oggi is None else oggi
         R = LUX.curva(np.maximum(oggi - self.U, 0.0), self.S)
+        R = np.where(self.eterni, 1.0, R)   # 1.27.0 (D17): l'immagine non si dimentica
         crescita = np.minimum(1.0, np.log(self.S / self.S0) / np.log(B.CRESCITA_PIENA))
         return R * (1 + (B.FACILITA_MAX - 1) * crescita)
 
@@ -197,6 +206,10 @@ class Lux(RC.Ricombina, FO.Fonti):
             for x, y in ((a, b), (b, a)):
                 if x in radici and y not in radici and y in self.ricordi:
                     spinte[y] = spinte.get(y, 0) + B.PESO_ARCO_RICORDI * float(LUX.curva(max(oggi - u, 0.0), sr))
+        for x in nids:   # 1.27.0 (D15, Collins e Loftus 1975): gli altri legati della stessa immagine, piu' facili
+            for img in self.immagini_di.get(x, set()) | ({x} if x in self.legati_di else set()):
+                for y in self.legati_di.get(img, ()):
+                    spinte[y] = spinte.get(y, 0) + B.PESO_COPPIA
         for r, s in spinte.items():
             if r not in nids:
                 self.pronti[r] = (self.spinta(r, ora) + s / np.sqrt(self.ricordi[r]["n"]), ora)
@@ -248,7 +261,7 @@ class Lux(RC.Ricombina, FO.Fonti):
         return (0 if d in B.POSITIVE else 1 if d in B.NEUTRE else 2, f.get(d, 0.0))
 
     def consegna(self, testo, quanti=B.CONSEGNA_MAX, oggi=None, esclusi=(), ora=None, soglia=B.SOGLIA_RICHIAMO, da=None, a=None,
-                 emozione=None, traccia=None, coda=None):
+                 emozione=None, traccia=None, coda=None, immagini=()):
         """L'UNICA porta per dare ricordi all'agente (richiamo automatico, l'utente 11/10): richiama, rinforza gli archi dei
         ricordi consegnati, restituisce [(id, testo ricomposto)]. Lista vuota = nessun turno del tool.
         esclusi = codici dei ricordi gia' consegnati nella conversazione: si passa al successivo sopra soglia.
@@ -260,10 +273,15 @@ class Lux(RC.Ricombina, FO.Fonti):
         1.21.0 (PIANO-FASE2-C-ARCHI-E-CODA.md): coda = codici in coda (lista del chiamante, la aggiorna sul posto).
         La selezione (le prime quanti catene, senza la regola della firma) entra in coda (in_coda, D4); si consegna la
         testa con quelli della coda e del richiamo che hanno la sua dominante; fra i ricordi della selezione nascono
-        o si rinforzano gli archi fra ricordi. coda=None: come lo step b, nessun arco (qlux, consenso spento)"""
+        o si rinforzano gli archi fra ricordi. coda=None: come lo step b, nessun arco (qlux, consenso spento).
+        1.27.0: immagini = impronte dei pixel delle foto del messaggio (D16), accendono il loro engramma visivo"""
+        att = self._accendi_foto(testo, immagini)
+        if att is None:
+            return []
         via = {self.da_codice[c] for c in esclusi if c in self.da_codice}   # gia' nel contesto della conversazione
+        via0 = set(via)   # 1.27.0: gia' nella conversazione
         scelta = [n for n, _ in self.richiama(testo, len(self.ricordi), soglia, oggi=oggi, ora=ora, emozione=emozione,
-                                              traccia=traccia)]
+                                              traccia=traccia, att=att)]
         if da is not None:
             nella = {n for n, r in self.ricordi.items() if da <= r.get("ts", -1) < a}
             fac = self.facilita(oggi)
@@ -301,6 +319,7 @@ class Lux(RC.Ricombina, FO.Fonti):
             traccia["senza"] = [n for k in self._catene(senza, via, quanti) for n in k]
             traccia["da_coda"] = da_coda
         scelti = [n for k in catene for n in k]
+        scelti = self._insieme(scelti, via0)   # 1.27.0 (D15)
         if traccia is not None and emozione and da is None:   # l'emozione ha fatto superare la soglia
             ps = {n: p for n, p, _ in traccia.get("candidati", [])}
             traccia["oltre_soglia"] = any(ps.get(n, soglia) < soglia for n in scelti)
@@ -325,6 +344,31 @@ class Lux(RC.Ricombina, FO.Fonti):
         for n in k:
             k += sorted(self.corretto_da.get(n, []))
         return k
+
+    def _accendi_foto(self, testo, immagini):
+        """1.27.0 (D16): accendi(testo) piu' gli engrammi visivi della stessa foto; None = una foto sconosciuta da sola,
+        che non interroga il Lux (come prima della 1.27.0: niente coda che affiora, revisione 13/12)"""
+        if immagini and not testo.strip() and not any(p in self.visivi for p in immagini):
+            return None
+        att = self.accendi(testo)
+        att.update({self.visivi[p]: 1.0 for p in immagini if p in self.visivi})
+        return att
+
+    def _insieme(self, scelti, via):
+        """1.27.0 (l'utente 13/12, D15 e D16; Horner 2015): lo stesso momento torna insieme. Dopo ogni ricordo le sue
+        immagini, dopo un ricordo-immagine i suoi legati, nello stesso posto (nessun conto in piu'); mai chi e' gia'
+        nella conversazione (via)"""
+        out = []
+        for n in scelti:
+            for x in [n, *sorted(self.immagini_di.get(n, ())), *[y for l in self._legati(n) for y in self.catena(l)]]:
+                if x not in out and (x == n or x not in via):
+                    out.append(x)
+        return out
+
+    def _legati(self, img):
+        """1.27.0: i ricordi legati a un ricordo-immagine, dal piu' vecchio, al massimo CONSEGNA_MAX (revisione 13/12: una
+        foto rivista N volte non porta 2N ricordi)"""
+        return sorted(self.legati_di.get(img, ()), key=lambda x: self.ricordi[x].get("ts", 0))[:B.CONSEGNA_MAX]
 
     def forza(self, nid, emo):
         """S_e del punto 7 di PIANO-LUX-FASI (l'utente 24/10 + 09/11; PIANO-STEERING-RIFLESSO punto 7a, 11/11): per ogni

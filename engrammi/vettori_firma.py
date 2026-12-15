@@ -26,8 +26,8 @@ FONTI = {**dict.fromkeys(["gioia", "fiducia", "paura", "sorpresa", "tristezza", 
 ORDINE = [x["it"] for x in json.load(open("/data/memoria-episodica-affettiva/emozioni.json"))]
 
 
-def costruisci():
-    src = S.sorgenti()
+def costruisci(src=None):
+    src = src or S.sorgenti()
     it = [e for e in ORDINE if e in FONTI]   # ordine di emozioni.json
     vettori = {}
     for e in it:
@@ -40,14 +40,23 @@ def costruisci():
 LETTURA = "/data/jspace/out-occamy/vettori-lettura-firma.pt"
 
 
-def lettura():
+def sorgenti_qwen4():
+    """10/12 (PIANO-AGENTE-QWEN4, D1t): le fonti di Qwen4 (9-steering-qwen4/steering_qwen4.py, FILE), vettori da 8192"""
+    q = "/data/jspace/out-qwen4"
+    nomi = {"sé-medio": "vettori-se-medio", "sé-interno": "vettori-se-interno", "sé-esterno": "vettori-se-esterno",
+            "sé-nuovo": "vettori-se-nuovi", "sé-proprio": "vettori-se-proprie"}
+    return {f: torch.load(f"{q}/{n}.pt", weights_only=False)["vettori"] for f, n in nomi.items()}
+
+
+def lettura(src=None):
     """PIANO-FIRMA-44-ASSI.md (l'utente 09/11, variante C): i vettori con cui si LEGGE la firma, 44 assi = i 24 della ruota
     (costruisci) + le 20 diadi pure con vettore di steering (sé-proprio, memoria.CON_VETTORE), nell'ordine di
     emozioni.json; per strato la media dei 44 (unitari) si toglie da ognuno, poi di nuovo unitari. Lo steering non
     usa questi vettori: vettori-firma.pt e le fonti restano come sono."""
     import memoria
-    base = costruisci()
-    src = S.sorgenti()["sé-proprio"]
+    tutte = src or S.sorgenti()
+    base = costruisci(tutte)
+    src = tutte["sé-proprio"]
     diadi = [e for e in memoria.CON_VETTORE if e not in base["assi"]]
     assert len(diadi) == 20 and all(e in src for e in diadi), diadi
     fonte = {**base["fonte"], **dict.fromkeys(diadi, "sé-proprio")}
@@ -61,13 +70,18 @@ def lettura():
             "metodo": "C: 24 della ruota + 20 diadi, unitari, media dei 44 tolta per strato, di nuovo unitari"}
 
 
-def salva_lettura(uscita=LETTURA):
-    d = lettura()
+def salva_lettura(uscita=LETTURA, src=None):
+    d = lettura(src)
     torch.save(d, uscita)
     return d
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["lettura", "qwen4"]:   # 10/12 (PIANO-AGENTE-QWEN4, D1t)
+        u = "/data/jspace/out-qwen4/vettori-lettura-firma.pt"
+        d = salva_lettura(u, sorgenti_qwen4())
+        print(f"{len(d['assi'])} assi (C), strati {STRATI[0]}-{STRATI[-1]} -> {u}")
+        sys.exit(0)
     if sys.argv[1:] == ["lettura"]:   # 09/11: Uso: ... vettori_firma.py lettura
         d = salva_lettura()
         print(f"{len(d['assi'])} assi (C), strati {STRATI[0]}-{STRATI[-1]} -> {LETTURA}")

@@ -1,0 +1,79 @@
+From 6bbe640b7d4be8356fe5551d4291e3eb04bf6578 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 03/12] luxifer v4: /lux-read "stato": "intero" = correnti hc
+ intere (l_hc-<il>) su qwen4exp
+
+Le 4 correnti del residuo di Qwen4 sono quasi scorrelate (misura del 04/12): la lente di Qwen4 legge lo stato
+intero [n_embd*hc]. Scelta dell'utente 04/12. Default invariato (media, l_out-<il>).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJUHgpQjN6rCbqCZTU
+---
+ src/models/qwen4exp.cpp         |  6 ++++++
+ tools/server/server-context.cpp | 14 +++++++++-----
+ 2 files changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index aa80405ec..cc815b0ad 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -578,6 +578,12 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+             lo = ggml_scale(ctx0, lo, 1.0f / (float) hc);
+             cb(lo, "l_out", il);
+             ggml_build_forward_expand(gf, lo);
++
++            // luxifer v4 (04/12): "l_hc-<il>" = le correnti intere [n_embd*hc, n_tokens], per /lux-read
++            // "stato": "intero" (la lente di Qwen4 legge lo stato intero: le correnti sono quasi scorrelate)
++            ggml_tensor * lh = ggml_cont_2d(ctx0, res_hc, n_embd*hc, nt);
++            cb(lh, "l_hc", il);
++            ggml_build_forward_expand(gf, lh);
+         }
+     }
+ 
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 3fbbb0b84..7d6580eb0 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -6872,7 +6872,11 @@ void server_routes::init_routes() {
+             bool tipo_ignoto = false;
+             std::map<std::string, std::vector<double>> altri;   // "layers": somme di altri layer nella stessa passata
+         } cap;
+-        cap.target = "l_out-" + std::to_string(il);
++        // luxifer v4 (04/12): "stato": "intero" legge "l_hc-<il>", le correnti hc intere [n_embd*hc] (qwen4exp),
++        // invece della media "l_out-<il>"; la lente di Qwen4 parte dallo stato intero
++        const bool intero = json_value(body, "stato", std::string("media")) == "intero";
++        const std::string pref = intero ? "l_hc-" : "l_out-";
++        cap.target = pref + std::to_string(il);
+         // luxifer 01/11 (piano della firma, portato dalla prova del 12/10): "layers": [...] legge altri strati nella
+         // stessa decodifica -> "means"; "somme": true -> anche "sums" in doppia precisione (la firma sottrae somme)
+         for (const int32_t l2 : json_value(body, "layers", std::vector<int32_t>())) {
+@@ -6881,7 +6885,7 @@ void server_routes::init_routes() {
+                 return res;
+             }
+             if (l2 != il) {
+-                cap.altri["l_out-" + std::to_string(l2)] = {};
++                cap.altri[pref + std::to_string(l2)] = {};
+             }
+         }
+         cap.per_token = json_value(body, "per_token", false);
+@@ -7001,15 +7005,15 @@ void server_routes::init_routes() {
+                 for (size_t i = 0; i < sm.size(); i++) {
+                     m[i] = (float) (sm[i] / (double) cap.n_tok);
+                 }
+-                medie[nome.substr(6)] = m;   // "l_out-15" -> "15"
++                medie[nome.substr(pref.size())] = m;   // "l_out-15" -> "15"
+             }
+             out["means"] = medie;
+         }
+         if (json_value(body, "somme", false)) {
+             json somme = json::object();
+-            somme[cap.target.substr(6)] = cap.somma;
++            somme[cap.target.substr(pref.size())] = cap.somma;
+             for (const auto & [nome, sm] : cap.altri) {
+-                somme[nome.substr(6)] = sm;
++                somme[nome.substr(pref.size())] = sm;
+             }
+             out["sums"] = somme;
+         }
+-- 
+2.43.0

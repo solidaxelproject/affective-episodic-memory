@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 import riflesso_stato as S
 import riflesso_comune as C
+import riflesso_immagini as IM
 import riflesso_vettore as VT
 import riflesso_metadati as MD
 import riflesso_cache as CA
@@ -24,54 +25,37 @@ RIEPILOGO = Path("/data/memoria-episodica-affettiva/riepilogo.json")
 RIEPILOGO_PROMUOVI = Path("/data/memoria-episodica-affettiva/.riepilogo-promuovi")   # lo scrive dormi-esegui.sh
 RIEPILOGO_KV = "riepilogo.kv"
 RIEPILOGO_BASE = "riepilogo-base.kv"   # K2 (10/11): la parte fissa sola, punto di partenza della CW nuova
-# 10/11: l'agente scrive la riga con write_file su questo file (skill riepilogo); il riflesso la esegue (Hermes in
-# quel momento non c'e'), una chiamata diretta altrove si scarta. Il file riparte vuoto a ogni sessione nuova
+# le righe della sessione, scritte dal riflesso; il file riparte vuoto a ogni sessione nuova
 RIEPILOGO_LOG = Path("/data/workspace/memoria/logRiepilogo.md")
-RIEPILOGO_LOG_SAM = ("/workspace/memoria/logRiepilogo.md",
-                     "/home/agente/workspace/memoria/logRiepilogo.md")   # lo stesso file nel container (3.5.3)
-# una chiamata tagliata dal tetto dei token (senza le chiusure) vale con la parte che c'e'
-_WRITE_FILE = re.compile(r"<function=write_file>(.*?)(?:</function>|$)", re.S)
-_PARAMETRO = re.compile(r"<parameter=(\w+)>(.*?)(?:</parameter>|(?=<parameter=)|$)", re.S)
 RIEPILOGO_TETTO = 40_000    # token (caratteri / 3): oltre, via le righe piu' vecchie. Valore di CC
 INTESTAZIONE_RIEPILOGO = ("Ecco dov'ero rimasta, questo è il succo della conversazione fino al momento in cui mi "
                           "sono addormentata:")
-ISTRUZIONE_RIEPILOGO = (
-    "Devo scrivere il succo di quest'ultimo messaggio o di quello dell'utente se necessario: le informazioni salienti "
-    "che voglio conservare dell'ultimo scambio. Non i messaggi precedenti. Lo scrivo con la skill "
-    "compressione-semantica, in una riga. Se necessario posso inserire il codice di un ricordo che reputo utile per "
-    "questo riassunto. Se in questo scambio mi è affiorato un ricordo, aggiungo il suo codice. Lo scrivo con "
-    "write_file in /workspace/memoria/logRiepilogo.md.")   # coda: l'utente 10/11; compressione semantica: l'utente 14/11
-# 16/11: il testo intero della skill compressione-semantica dentro l'istruzione del riepilogo. Il riepilogo e' un
-# colpo solo (220 token, la prima chiamata dev'essere write_file): l'agente chiamava skill_view per leggerla e veniva scartato.
-# Letta dal volume dell'agente la prima volta che serve (riavvio del riflesso = rilettura); se non si legge, istruzione senza.
-_skill_compressione = [None]
-
-
-def _leggi_skill_compressione():
-    return subprocess.run(["docker", "exec", "agente", "cat",
-                           "/home/agente/.hermes/skills/compressione-semantica/SKILL.md"],
-                          capture_output=True, text=True, timeout=10, check=True).stdout
-
-
-def _testo_skill_compressione():
-    if _skill_compressione[0] is None:
-        try:
-            t = _leggi_skill_compressione()
-        except Exception as e:
-            C._diario({"riepilogo": f"skill compressione-semantica non letta: {e}"})
-            return ""
-        corpo = t.split("---", 2)[2] if t.startswith("---") else t   # via l'intestazione (name, description)
-        _skill_compressione[0] = "\n\nEcco la skill:\n\n" + corpo.strip()
-    return _skill_compressione[0]
+# FASE E di PIANO-AGENTE-QWEN4 (piano syncache, l'utente 30/11 e 09/12): la riga la scrive Qwen4 nello slot 1, che vede solo
+# lo scambio (D11), con la skill q273 finche' la chat dalla fine dell'ultimo riepilogo resta entro 50.000 token, oltre
+# con la q272 (regola dei 50kt). Prompt IDENTICO al banco del ciclo (confronto_skill.py una_isolata con QWEN4=1 ISOLA=1
+# PREFISSO=1 CKPT_FISSO=1 EFFORT=low TEMP=0.2 PENSIERO_TOKEN=700, D10). Skill accanto al codice, mai nel volume dell'agente (D6).
+SINTESI = Path(__file__).resolve().parent / "sintesi"
+SLOT_SINTESI = 1
+SOGLIA_50KT = 50_000
+ISTRUZIONE_RIEPILOGO = (   # ramo riepilogo-prefill 4a1ac86, seconda persona (16/11)
+    "Devi scrivere il succo di quest'ultimo messaggio o di quello dell'utente se necessario: le informazioni salienti "
+    "che vuoi conservare dell'ultimo scambio. Non i messaggi precedenti. Lo scrivi con la skill "
+    "compressione-semantica, in una riga. Se necessario puoi inserire il codice di un ricordo che reputi utile per "
+    "questo riassunto. Se in questo scambio ti è affiorato un ricordo, aggiungi il suo codice. Lo scrivi con "
+    "write_file in /workspace/memoria/logRiepilogo.md.")
+PREFILL_RIEPILOGO = ("<tool_call>\n<function=write_file>\n<parameter=path>\n/workspace/memoria/logRiepilogo.md\n"
+                     "</parameter>\n<parameter=content>\n")
+FINE_RIGA = "</parameter>"
+PENSIERO_TOKEN = 700
+RIGA_TOKEN = 2048
+CAMPIONE = {"temperature": 0.2}
+EFFORT = "low"
+# 09/12: slot da 13.000 token; "se ci sono testi piu' lunghi si dividono in una seconda chiamata":
+# 13.000 - prefisso q272 5.269 - istruzione e formato 136 - ragionamento 700 - riga 2.048 = 4.847
+SCAMBIO_MAX = 4_847
 
 
 SEPARATORE = "══"   # da questa riga in poi il system di Hermes cambia fra le sessioni (MEMORY, data)
-# BLOCCO B (l'utente 10/11, PIANO-RIEPILOGO-KV.md 3.5, K4 K10 K14 K15 K18): l'avviso va PRIMA dell'istruzione, solo
-# nella chiamata del riepilogo (la chat salvata non lo contiene); [cwswitch] in coda al riepilogo = switch subito
-AVVISO_90K = (
-    "[avviso di spazio: la conversazione ha superato i 90mila token e la finestra si sta riempiendo. A 100mila "
-    "passerò da sola a una conversazione nuova, che riparte dal mio riepilogo. Se voglio farlo prima, scrivo "
-    "[cwswitch] in coda al riepilogo.]")
 CWSWITCH = re.compile(r"\[cwswitch\]", re.I)
 # lo switch = la dormita di oggi: agente-dormi.path -> dormi-esegui.sh (sessione nuova + .riepilogo-promuovi)
 DORMI_FLAG = Path("/data/workspace/memoria/.dormi-richiesto")
@@ -80,15 +64,122 @@ SWITCH_RITENTA_S = 900   # switch chiesto ma nessuna promozione: si richiede dop
 _switch = {"motivo": None, "chiesto": 0.0}   # motivo (rimandato o in attesa della promozione); ultima richiesta
 
 
-def _riga_scritta(testo):
-    """il content della chiamata write_file dell'agente su logRiepilogo.md, None se non c'e'. Una chiamata tagliata
-    prima del path vale (3.5.3: l'agente a volte scrive prima il content e il tetto dei token taglia il resto)"""
-    for c in _WRITE_FILE.finditer(testo):
-        p = dict(_PARAMETRO.findall(c.group(1)))
-        path = p.get("path", "").strip()
-        if path in RIEPILOGO_LOG_SAM or (not path and "content" in p and not c.group(0).endswith("</function>")):
-            return p.get("content", "")
-    return None
+def _q4(s):
+    """il formato del FN scritto a mano -> formato stretto di Qwen4 (confronto_skill._q4 del banco, identico)"""
+    return (s.replace("<think>\n\n</think>\n\n", "<think></think>").replace("\n</think>\n\n", "</think>")
+            .replace("<|im_start|>assistant\n<think>\n", "<|im_start|>assistant\n<think>"))
+
+
+def _completa(prompt, ckpt, **x):
+    return C._chiedi("/completion", {"prompt": _q4(prompt), "cache_prompt": True, "id_slot": SLOT_SINTESI,
+                                     "checkpoint_at": [ckpt], **CAMPIONE, **x})
+
+
+def _resa_sintesi(skill, utente):
+    corpo = skill.split("---", 2)[2] if skill.startswith("---") else skill   # via l'intestazione (name, description)
+    return C._chiedi("/apply-template", {
+        "messages": [{"role": "system", "content": "Ecco la skill:\n\n" + corpo.strip()},
+                     {"role": "user", "content": utente}],
+        "chat_template_kwargs": {"reasoning_effort": EFFORT}})["prompt"]
+
+
+def _prefisso_sintesi(versione):
+    """lo slot 1 riportato al prefisso della versione (system con la skill fino al messaggio dell'utente), dal suo file;
+    il file si rifa' se manca o se la skill e' cambiata (impronta). Torna (skill, posizione del checkpoint fisso)"""
+    skill = (SINTESI / f"SKILL-compressione-{versione}.md").read_text(encoding="utf-8")
+    p0 = _resa_sintesi(skill, "§§§").split("§§§")[0]
+    ckpt = len(C._chiedi("/tokenize", {"content": p0})["tokens"]) - 8   # come _pos_fissa del banco
+    nome = f"sintesi-{versione}.kv"
+    segno, imp = CA.KV_RAM / (nome + ".impronta"), C._impronta(p0)
+    if not (segno.exists() and segno.read_text() == imp and CA._slot("restore", nome, SLOT_SINTESI)):
+        _completa(p0, ckpt, n_predict=1)
+        if not CA._slot("save", nome, SLOT_SINTESI):
+            raise RuntimeError(f"save di {nome} fallita")
+        segno.write_text(imp)
+    return skill, ckpt
+
+
+def _una_sintesi(skill, ckpt, utente, agente):
+    resa = _resa_sintesi(skill, utente)
+    if resa.endswith("<think>\n"):
+        resa += "\n</think>\n\n"
+    elif resa.endswith("<think>"):   # template di Qwen4: turno dell'agente gia' scritto, think vuoto
+        resa += "</think>"
+    prompt = (resa + agente + "<|im_end|>\n<|im_start|>user\n" + ISTRUZIONE_RIEPILOGO
+              + "<|im_end|>\n<|im_start|>assistant\n<think>\n")
+    ps = _completa(prompt, ckpt, n_predict=PENSIERO_TOKEN, stop=["</think>"])
+    gen = _completa(prompt + (ps.get("content") or "").strip("\n") + "\n</think>\n\n" + PREFILL_RIEPILOGO, ckpt,
+                    n_predict=RIGA_TOKEN, stop=[FINE_RIGA])
+    return " ".join((gen.get("content") or "").split())
+
+
+def _dividi(testo, posto, n):
+    """a paragrafi, pezzi di al massimo posto token. ponytail: un paragrafo da solo oltre il tetto resta intero (lo
+    slot ha ~1.400 token di margine sulla riga vista); a parole se capitasse"""
+    pezzi, cur = [], ""
+    for par in testo.split("\n\n"):
+        prova = cur + "\n\n" + par if cur else par
+        if cur and n(prova) > posto:
+            pezzi.append(cur)
+            prova = par
+        cur = prova
+    return pezzi + [cur]
+
+
+def _pezzi(utente, agente):
+    """l'utente 09/12 (R36): uno scambio oltre SCAMBIO_MAX token si divide in piu' chiamate: la risposta dell'agente a
+    paragrafi, ogni pezzo col messaggio dell'utente. R38 (l'utente 10/12, [...]): se il messaggio dell'utente
+    supera meta' dello spazio, si divide anche lui; pezzi dell'utente e dell'agente di al massimo meta' dello spazio, in
+    ordine, e chi finisce prima lascia il vuoto. Torna [(utente, agente), ...]"""
+    n = lambda t: len(C._chiedi("/tokenize", {"content": t})["tokens"])   # noqa: E731
+    if n(utente) + n(agente) <= SCAMBIO_MAX:
+        return [(utente, agente)]
+    meta = SCAMBIO_MAX // 2
+    if n(utente) <= meta:
+        return [(utente, s) for s in _dividi(agente, SCAMBIO_MAX - n(utente), n)]
+    h = C._HANDLE.match(utente)
+    testa = f"[{h.group(1)}] " if h else ""
+    ls = _dividi(utente[len(testa):], meta, n)
+    ss = _dividi(agente, meta, n) if n(agente) > meta else [agente]
+    return [(testa + (ls[k] if k < len(ls) else ""), ss[k] if k < len(ss) else "") for k in range(max(len(ls), len(ss)))]
+
+
+def _sintesi(utente, agente, dopo_riepilogo):
+    """la riga dello scambio, scritta nello slot 1; q273 entro i 50.000 token dalla fine dell'ultimo riepilogo, oltre
+    q272 (09/12). Lo slot 1 torna al prefisso prima e dopo (30/11). Solo dentro _slot_libero"""
+    versione = "q273" if dopo_riepilogo <= SOGLIA_50KT else "q272"
+    skill, ckpt = _prefisso_sintesi(versione)
+    righe = []
+    try:
+        for pl, ps in _pezzi(utente, agente):
+            if righe:
+                CA._slot("restore", f"sintesi-{versione}.kv", SLOT_SINTESI)
+            righe.append(_una_sintesi(skill, ckpt, pl, ps))
+    finally:
+        with contextlib.suppress(Exception):
+            CA._slot("restore", f"sintesi-{versione}.kv", SLOT_SINTESI)
+    return " ".join(r for r in righe if r), versione
+
+
+def _utente_sintesi(msgs):
+    """D11 (30/11): il messaggio dell'utente come nei sintetici, "[utente] " + testo, senza ora e metadati"""
+    c = next((m.get("content") for m in reversed(msgs) if m.get("role") == "user"), "")
+    if isinstance(c, list):   # con un'immagine: solo il testo
+        c = "\n".join(p.get("text") or "" for p in c if isinstance(p, dict) and p.get("type") == "text")
+    h = C._HANDLE.match(C._ORA.sub("", c).strip())
+    return f"[{h.group(1)}] {h.group(2).strip()}" if h else c
+
+
+def _dopo_riepilogo(sistema, blocco, tools):
+    """token della chat dalla fine dell'ultimo testo di riepilogo (il blocco nel system) alla fine (09/12);
+    misurati sul prompt reso: nel template di Qwen4 i tools stanno in un system prima di quello di Hermes"""
+    if not blocco or blocco not in sistema:
+        return S._tok_cw["chat"]
+    resa = C._chiedi("/apply-template", {"messages": [{"role": "system", "content": sistema},
+                                                      {"role": "user", "content": "."}], "tools": tools})["prompt"]
+    i = resa.find(blocco)
+    fino = len(C._chiedi("/tokenize", {"content": resa[:i + len(blocco)]})["tokens"]) if i >= 0 else 0
+    return S._tok_cw["chat"] - fino
 
 
 def _riepilogo_carica():
@@ -194,6 +285,9 @@ def _elenco(testo):
 # codice, al posto della copia di Hermes (A); B sta nella base della cache (parte fissa + B) e cambia solo di notte.
 # Le voci di A diverse da B vanno nel blocco "informazioni aggiornate", subito dopo il riepilogo
 MEMORIA_B = Path("/data/memoria-episodica-affettiva/memoria-b.json")
+# 4g.3 (l'utente 13/12, PIANO-MEMORY-B-SESSIONE): la A della sessione della chat; di notte B prende questa, non il disco
+MEMORIA_A = Path("/data/memoria-episodica-affettiva/memoria-a-sessione.json")
+_a_vista = [None]   # l'ultima A salvata: niente scrittura a ogni turno
 MASTER = Path("/data/memoria-episodica-affettiva/master.json")   # parte fissa, coda e tools per rifare la base di notte
 CODA_HERMES = "\n\nConversation started:"   # system_prompt.py: dopo MEMORY e USER, la riga della data
 DELIM = "\n§\n"   # memory_tool.py ENTRY_DELIMITER
@@ -245,13 +339,15 @@ def _aggiornate(a, b):
     """le voci di A nuove o cambiate rispetto a B, nella forma nuova, e le voci tolte (testi dell'utente 12/11).
     difflib allinea le voci uguali anche se le posizioni scalano; dentro un replace le coppie per somiglianza"""
     va, vb = _voci(a), _voci(b)
+    # 4g.4 (14/12): anche spostata fra MEMORY e USER
+    tutte_a, tutte_b = set(va["MEMORY"] + va["USER"]), set(vb["MEMORY"] + vb["USER"])
     nuove, tolte = [], []
     for nome in ("MEMORY", "USER"):
         A, B = va[nome], vb[nome]
         for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, B, A, autojunk=False).get_opcodes():
             # una voce solo spostata non e' cambiata di contenuto
-            ii = [i for i in range(i1, i2) if B[i] not in A]
-            jj = [j for j in range(j1, j2) if A[j] not in B]
+            ii = [i for i in range(i1, i2) if B[i] not in tutte_a]
+            jj = [j for j in range(j1, j2) if A[j] not in tutte_b]
             nuove += [(nome, j) for j in jj]
             prese_i, prese_j = set(), set()
             for r, i, j in sorted(((difflib.SequenceMatcher(None, B[i], A[j]).ratio(), i, j)
@@ -270,13 +366,14 @@ def _aggiornate(a, b):
     return "\n".join(righe) + "\n\n"
 
 
-def _b_carica():
+def _b_carica(percorso=None):
+    percorso = percorso or MEMORIA_B
     try:
-        return json.loads(MEMORIA_B.read_text(encoding="utf-8"))["testo"]
+        return json.loads(percorso.read_text(encoding="utf-8"))["testo"]
     except FileNotFoundError:
         return None
     except Exception as e:
-        C._diario({"riepilogo": f"memoria-b.json illeggibile: {e}"})
+        C._diario({"riepilogo": f"{percorso.name} illeggibile: {e}"})
         return None
 
 
@@ -290,11 +387,18 @@ def _b_o(a):
     return b
 
 
-def _b_salva(testo):
-    tmp = MEMORIA_B.with_suffix(".tmp")
+def _b_salva(testo, percorso=None):
+    percorso = percorso or MEMORIA_B
+    tmp = percorso.with_suffix(".tmp")
     tmp.write_text(json.dumps({"testo": testo, "data": time.strftime("%Y-%m-%d %H:%M:%S")}, ensure_ascii=False),
                    encoding="utf-8")
-    tmp.replace(MEMORIA_B)
+    tmp.replace(percorso)
+
+
+def _a_salva(a):
+    if a and a != _a_vista[0]:
+        _b_salva(a, MEMORIA_A)
+        _a_vista[0] = a
 
 
 def _b_da_hermes():
@@ -326,8 +430,11 @@ def _taglio(resa):
 
 
 def rifai_master():
-    """notturna (POST /memoria-b): B = A e base della CW del riepilogo (cache master) rifatta, all'agente addormentata"""
-    b = _b_da_hermes()
+    """notturna (POST /memoria-b): B = A e base della CW del riepilogo (cache master) rifatta, all'agente addormentata.
+    4g.3 (13/12): A e' la copia della sessione della chat, mai piu' avanti di quella che l'agente ha in mano"""
+    b = _b_carica(MEMORIA_A)
+    if b is None:
+        return "B invariato: nessuna copia della sessione della chat"
     _b_salva(b)
     try:
         m = json.loads(MASTER.read_text(encoding="utf-8"))
@@ -387,6 +494,10 @@ def _metti_fissa(d, righe=()):
 
 
 def _system_chat(f, a, t, righe):
+    try:
+        _a_salva(a)
+    except Exception as e:
+        C._diario({"riepilogo": f"A della sessione non salvata: {e}"})
     fs = _fissa_carica()
     base = fs["chat"]
     if base is not None:
@@ -437,7 +548,8 @@ def _turno_finito(corpo, esito):
         return False
     msgs = json.loads(corpo).get("messages", [])
     ultimo = next((m.get("content") for m in reversed(msgs) if m.get("role") == "user"), "")
-    return isinstance(ultimo, str) and ultimo.startswith("[")
+    ultimo = ultimo if isinstance(ultimo, str) else IM.testo(ultimo)   # 1.27.0: anche i turni con immagine
+    return ultimo.startswith("[")
 
 
 def _deve_riassumere(corpo, esito):
@@ -474,17 +586,16 @@ def _slot_libero(scadenza=None):
         S._vettore_lock.release()
 
 
-def _riassumi(corpo, risposta, ragionamento="", senza=None, scadenza=None, hermes=None, elenco=None):
-    """l'agente scrive il succo dello scambio nello slot della chat, la riga va in coda al blocco nella CW del
-    riepilogo, la chat torna nello slot. Tutto dentro i lucchetti: una richiesta della chat che arriva intanto
+def _riassumi(corpo, risposta, senza=None, scadenza=None, hermes=None, elenco=None):
+    """la sintesi scrive il succo dello scambio nello slot 1, la riga va in coda al blocco nella CW del
+    riepilogo, la chat torna nello slot 0. Tutto dentro i lucchetti: una richiesta della chat che arriva intanto
     aspetta (~6 s). Gli errori vanno solo nel diario: mai bloccare la parola dell'agente.
-    Torna (switch, esito): switch = l'agente, avvisata dei 90k, l'ha chiesto con [cwswitch] (K15); esito ok/vuoto/scartato/fallito."""
-    avviso = S.SOGLIA_AVVISO < S._tok_cw["chat"] <= S.SOGLIA_CW   # conteggio della chat appena salvata (3.3 punto 11)
-    switch, esito = False, "fallito"
+    Torna l'esito: ok/vuoto/fallito."""
+    esito = "fallito"
     with _slot_libero(scadenza) as libero:   # 10/11: mai con una richiesta estranea nello slot
         if not libero:
             C._diario({"riepilogo": "saltato: una richiesta estranea tiene lo slot da troppo"})
-            return False, "fallito"
+            return "fallito"
         if S._vettore_vivo[0]:    # niente vettori di steering nel riepilogo
             VT.calma()
         try:
@@ -494,29 +605,13 @@ def _riassumi(corpo, risposta, ragionamento="", senza=None, scadenza=None, herme
                 CA._scambia("chat")
             d = json.loads(corpo)
             tools = d.get("tools") or []
-            # il prompt della risposta appena data, reso dal server, + la risposta + l'ISTRUZIONE a mano: un
-            # messaggio user nuovo farebbe togliere al template il <think> dei giri di tool del turno e il
-            # turno intero si riprocesserebbe (revisione 20/10)
-            resa = C._chiedi("/apply-template", {k: v for k, v in d.items()
-                                               if k in ("messages", "tools", "tool_choice",
-                                                        "chat_template_kwargs")})["prompt"]
-            if resa.endswith("<think>\n"):   # il ragionamento del server finisce gia' col suo a capo
-                resa += ragionamento + ("" if ragionamento.endswith("\n") else "\n") + "</think>\n\n"
-            gen = C._chiedi("/completion", {
-                "prompt": resa + risposta + "<|im_end|>\n<|im_start|>user\n"
-                          + (AVVISO_90K + "\n\n" if avviso else "") + ISTRUZIONE_RIEPILOGO + _testo_skill_compressione()
-                          + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
-                "n_predict": 220, "cache_prompt": True})   # 160 + la chiamata write_file
-            scritta = _riga_scritta(gen.get("content") or "")
-            switch = avviso and bool(CWSWITCH.search(gen.get("content") or ""))   # anche dopo la write_file (3.5.3)
-            if scritta is None:
-                C._diario({"riepilogo": f"scartato, niente write_file su logRiepilogo.md: {(gen.get('content') or '')[:300]}"})
-                return switch, "scartato"
-            riga = " ".join(CWSWITCH.sub("", scritta).split())
-            if not riga:
-                C._diario({"riepilogo": "riassunto vuoto"})
-                return switch, "vuoto"
             st = _riepilogo_carica()
+            riga, versione = _sintesi(_utente_sintesi(json.loads(senza or corpo).get("messages", [])), risposta,
+                                      _dopo_riepilogo(d["messages"][0]["content"], _blocco(st["blocco"]), tools))
+            riga = " ".join(CWSWITCH.sub("", riga).split())   # la sintesi puo' copiarlo dalla risposta dell'agente
+            if not riga:
+                C._diario({"riepilogo": f"riassunto vuoto ({versione})"})
+                return "vuoto"
             st["nuovi"].append(riga)
             _riepilogo_salva(st)
             with RIEPILOGO_LOG.open("a", encoding="utf-8") as f:
@@ -576,12 +671,12 @@ def _riassumi(corpo, risposta, ragionamento="", senza=None, scadenza=None, herme
                 C._diario({"riepilogo": "chat non rimessa nello slot"})
             S._cw[0] = "chat" if ok else "altro"
             # niente prefill anticipato con un'altra richiesta della chat o con lo switch in arrivo
-            if ok and senza and not S._chat_in_volo[0] and not switch and S._tok_cw["chat"] <= S.SOGLIA_CW:
+            if ok and senza and not S._chat_in_volo[0] and S._tok_cw["chat"] <= S.SOGLIA_CW:
                 try:
                     MD._anticipa(senza, risposta)
                 except Exception as e:
                     C._diario({"metadati": f"prefill anticipato fallito: {e}"})
-    return switch, esito
+    return esito
 
 
 def _base_riepilogo(fissa):
@@ -596,11 +691,31 @@ def _base_riepilogo(fissa):
         segno.write_text(imp)
 
 
-def _forse_switch(cwswitch, esito_riepilogo="non fatto"):
+AVVISO_DA = 10   # D9 (30/11): l'avviso compare a 10 messaggi stimati
+
+
+def _conta_turno():
+    """D9, a fine turno dell'utente: conto acceso quando i messaggi stimati prima di SOGLIA_CW ((SOGLIA_CW - token
+    della chat) / token medi a scambio della sessione) scendono a AVVISO_DA; poi cala di 1 a turno, senza ricalcolo.
+    True = arrivato a 0 (switch automatico)"""
+    c, tok = S._conto_cw, S._tok_cw["chat"]
+    if c["inizio"] is None:
+        c["inizio"] = tok
+    elif c["n"] is not None:
+        c["n"] = max(c["n"] - 1, 0)   # a 0 resta 0 finche' lo switch non arriva (revisione G3)
+    else:
+        c["turni"] += 1
+        media = (tok - c["inizio"]) / c["turni"]
+        if media > 0 and (S.SOGLIA_CW - tok) / media <= AVVISO_DA:
+            c["n"] = AVVISO_DA
+    return c["n"] == 0
+
+
+def _forse_switch(motivo_turno=None, esito_riepilogo="non fatto"):
     """Fine di un turno dell'utente (K4, K15, K18): switch di CW se l'agente l'ha chiesto o se la chat supera i 100k,
     qualunque sia stato l'esito del riepilogo. Mai con una risposta della chat in volo (docker stop la taglierebbe):
     si rimanda alla fine di quella. Uno solo finche' non c'e' la promozione (revisione del blocco B, punto 1)."""
-    motivo = "[cwswitch]" if cwswitch else "oltre 100k" if S._tok_cw["chat"] > S.SOGLIA_CW else _switch["motivo"]
+    motivo = motivo_turno or ("oltre 100k" if S._tok_cw["chat"] > S.SOGLIA_CW else _switch["motivo"])
     if not motivo or time.time() - _switch["chiesto"] < SWITCH_RITENTA_S \
             or SWITCH_IN_CORSO.exists() or RIEPILOGO_PROMUOVI.exists():   # uno switch c'e' gia' (es. mezzanotte)
         return
@@ -617,11 +732,11 @@ def _fine_chat(corpo, esito, salva, senza=None, hermes=None):
     Uno switch rimandato parte alla fine di qualunque richiesta della chat fuori da un giro di tool (3.5.3, 3b)"""
     if not _turno_finito(senza or corpo, esito):
         if _switch["motivo"] and not esito.get("tool_calls") and not esito.get("interrotta"):
-            _forse_switch(False)
+            _forse_switch()
         return
     if salva:
         salva.join()    # il conteggio dei token resta quello della chat appena salvata
-    cwswitch, fatto = False, "non fatto"
+    fatto = "non fatto"
     try:
         if _deve_riassumere(senza or corpo, esito):
             try:
@@ -629,13 +744,16 @@ def _fine_chat(corpo, esito, salva, senza=None, hermes=None):
             except Exception as e:     # mai saltare il riepilogo per l'elenco
                 elenco = None
                 C._diario({"riepilogo": f"elenco skill: {e}"})
-            cwswitch, fatto = _riassumi(corpo, esito["testo"], esito["ragionamento"], senza, hermes=hermes,
+            fatto = _riassumi(corpo, esito["testo"], senza, hermes=hermes,
                                         elenco=elenco)
     except Exception as e:      # K18: lo switch parte comunque
         fatto = f"fallito: {e}"
         C._diario({"riepilogo": fatto})
-    try:
-        _forse_switch(cwswitch, fatto)
+    try:   # D9: [cwswitch] dell'agente vale col conto acceso (avviso nei metadati)
+        conto = S._conto_cw["n"] is not None
+        motivo = "[cwswitch]" if conto and CWSWITCH.search(C._senza_imitati(esito.get("testo") or "")) else None
+        motivo = "conto alla rovescia a 0" if _conta_turno() else motivo
+        _forse_switch(motivo, fatto)
     except Exception as e:
         C._diario({"cw": f"switch non chiesto: {e}"})
 
@@ -656,6 +774,7 @@ def _promuovi():
     RIEPILOGO_PROMUOVI.unlink()
     S._tok_cw["chat"] = 0     # il conteggio della chat vecchia non deve chiedere un altro switch
     _switch.update(motivo=None, chiesto=0.0)
+    S._conto_cw.update(inizio=None, turni=0, n=None)
     kv = CA.KV_RAM / RIEPILOGO_KV
     fs = {"chat": None, "riepilogo": None, "elenco": None}   # R6: la chat nuova ha la parte fissa di riepilogo.kv
     if kv.exists():

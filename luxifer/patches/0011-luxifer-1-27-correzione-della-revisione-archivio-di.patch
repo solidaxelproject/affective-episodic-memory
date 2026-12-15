@@ -1,0 +1,27 @@
+From f603d13ff965e3df61e71d3022e972be5e53ef27 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 11/12] luxifer 1.27: correzione della revisione (archivio di
+ un altro mmproj rifatto anche quando i vettori vengono dall'area temporanea)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/mtmd/mtmd.cpp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index 7385e7d41..6f86844c5 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -2842,6 +2842,9 @@ static int32_t mtmd_encode_chunk_impl(mtmd_context * ctx, const mtmd_input_chunk
+         const int da_arch = fa.empty() ? 0 : lux_emb_leggi(fa, it, n_embd, ctx->lux_impronta, out_embd);
+         if (da_arch == 1 || (!ft.empty() && lux_emb_leggi(ft, it, n_embd, ctx->lux_impronta, out_embd) == 1)) {
+             LOG_INF("lux-img: vettori riusati (%u token)\n", it->n_tokens());
++            if (da_arch == 2) {   // revisione 13/12: vettori nuovi dall'area temporanea, l'archivio di un altro mmproj si rifa'
++                lux_emb_scrivi(fa, it, n_embd, ctx->lux_impronta, out_embd);
++            }
+             return 0;
+         }
+         const int32_t res = mtmd_encode_impl(ctx, it, out_embd);
+-- 
+2.43.0

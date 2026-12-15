@@ -10,7 +10,9 @@ import tempfile
 import time
 
 T = tempfile.mkdtemp(prefix="ve119-", dir=os.environ.get("TMPDIR"))
-os.environ.update(VIA_EMOTIVA_STATO=f"{T}/ve-stato.json", VIA_EMOTIVA_DIARIO=f"{T}/diario.jsonl")
+os.environ.update(VIA_EMOTIVA_STATO=f"{T}/ve-stato.json", VIA_EMOTIVA_DIARIO=f"{T}/diario.jsonl",
+                  VIA_EMOTIVA_TRADUZIONE=os.path.join(os.path.dirname(os.path.abspath(__file__)), "via-emotiva",
+                                                      "traduzione-l29.npz"))   # 10/12: Occamy, senza profilo
 import numpy as np  # noqa: E402
 
 import via_emotiva as VE  # noqa: E402

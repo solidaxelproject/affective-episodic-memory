@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 import riflesso_stato as S
 import riflesso_comune as C
+import riflesso_immagini as IM
 import riflesso_fonte as FO
 
 
@@ -59,20 +60,23 @@ def _chiavi(msgs):
     sempre l'ora (revisione del blocco B, punto 2), quindi anche la chiave di allora, ricostruita (None se non c'e')"""
     conv = C._conversazione(msgs)
     primo = next((m.get("content") for m in msgs
-                  if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
+                  if m.get("role") == "user" and isinstance(m.get("content"), (str, list))), "")
+    primo = primo if isinstance(primo, str) else IM.testo_chiave(primo)   # 1.27.0: come C._conversazione
     ora = _ore_vecchie(conv).get(C._impronta(primo))
     return conv, (C._impronta(f"{ora} {primo}") if ora else None)
 
 
 def _code(body, testi):
     """20/10: i testi in coda all'ultimo messaggio, se non e' la risposta della
-    memoria involontaria (il ricordo resta nudo: si riprova alla richiesta dopo)"""
+    memoria involontaria (il ricordo resta nudo: si riprova alla richiesta dopo).
+    R39 (l'utente 10/12 sera): se l'ultimo messaggio e' la risposta di un tool, PRIMA della risposta"""
     d = json.loads(body)
     msgs = d.get("messages", [])
     if not msgs or not testi or FO._e_ricordo(msgs[-1], FO._ids_ricordo(msgs)):
         return body, False
+    metti = C._in_testa if msgs[-1].get("role") == "tool" else C._in_coda
     for t in testi:
-        C._in_coda(msgs, t)
+        metti(msgs, t)
     return json.dumps(d).encode(), True
 
 
@@ -122,6 +126,9 @@ def _motore_attivo():
                           text=True, timeout=2).stdout.strip() == "active"
 
 
+AVVISO_CW = "cw quasi piena, restano {n} messaggi, consigliato [cwswitch]"   # D9, testo approvato dall'utente 30/11
+
+
 def _righe_metadati(ora, flusso=None):
     """K5 (10/11): le righe del blocco metadati, quello che cambia piu' spesso in fondo. Nella chat niente
     PENSATOIO_DOVE (l'utente 10/11 sera: l'agente la prendeva come un invito a scrivere ogni riflessione nel pensatoio)"""
@@ -130,7 +137,10 @@ def _righe_metadati(ora, flusso=None):
     except Exception as e:
         stato = "[/pensatoio]"
         C._diario({"metadati": f"stato del pensatoio illeggibile: {e}"})
-    return ([] if flusso == "chat" else [PENSATOIO_DOVE]) + [stato, ora]
+    if flusso != "chat":
+        return [PENSATOIO_DOVE, stato, ora]
+    n = S._conto_cw["n"]
+    return [stato] + ([AVVISO_CW.format(n=n)] if n is not None else []) + [ora]
 
 
 def _togli_imitati(msgs):

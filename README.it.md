@@ -172,6 +172,8 @@ Le strutture risultanti fungono da:
 2. corteccia,
 3. sistema limbico.
 
+La memoria di lavoro dell'agente vive nelle cache KV del server: chat, pensatoio, riepilogo e sintesi hanno ognuno la sua finestra di contesto, e si danno il cambio su una GPU sola senza rifare il prefill. Come funziona, file per file, e come adattarlo al proprio ambiente: [La gestione della cache KV](KV-CACHE.it.md).
+
 ## Componenti
 
 **Il sistema di memoria** (radice del repo)

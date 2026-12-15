@@ -1,0 +1,156 @@
+From adec0ff91750cad72c9520a01516ac518f98d919 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 10/12] luxifer 1.27: "prima" in /lux-read e impronta
+ dell'mmproj nei vettori, riscritti al cambio di modello (l'utente 13/12, D2 D18)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/mtmd/mtmd.cpp             | 48 +++++++++++++++++++++++----------
+ tools/server/server-context.cpp |  5 ++--
+ 2 files changed, 37 insertions(+), 16 deletions(-)
+
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index a7aee740c..7385e7d41 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -858,6 +858,7 @@ struct mtmd_context {
+     bool print_timings;
+     int n_threads;
+     std::string media_marker;
++    std::string lux_impronta; // luxifer 1.27 (D18): impronta dell'mmproj nei file .emb
+     const int n_embd_text = -1; // -1 means llm context not provided, skip checking this
+     const llama_vocab * vocab = nullptr; // can be nullptr if text_model is not provided
+     const llama_model * text_model = nullptr; // for the token embeddings of mtmd_audio_stream
+@@ -914,6 +915,16 @@ struct mtmd_context {
+         text_model      (text_model),
+         batch_max_tokens(ctx_params.batch_max_tokens)
+     {
++        {   // luxifer 1.27 fase 3 (l'utente 13/12, D18): vettori di un altro mmproj = da rifare
++            // ponytail: nome del file + grandezza; un mmproj rifatto con stesso nome e stessa grandezza non si vede
++            std::string nome = mmproj_fname;
++            nome = nome.substr(nome.find_last_of("/\\") + 1);
++            FILE * fp = fopen(mmproj_fname, "rb");
++            long n = -1;
++            if (fp) { fseek(fp, 0, SEEK_END); n = ftell(fp); fclose(fp); }
++            const std::string s = nome + ":" + std::to_string(n);
++            lux_impronta = hash_sha256_hex(s.data(), s.size()).substr(0, 32);
++        }
+         if (ctx_params.image_marker != nullptr) {
+             throw std::runtime_error("custom image_marker is not supported anymore, use media_marker instead");
+         }
+@@ -2735,16 +2746,19 @@ static int32_t mtmd_qwen3tts_ref_encode(mtmd_context * ctx, const mtmd_audio_tok
+ }
+ 
+ // luxifer 1.27 (l'utente 12/12, PIANO-1.27-IMMAGINI fase 1): vettori dell'encoder a 8 bit, salvati e riusati.
+-// File <chiave>.emb: "LUXE", u32 versione=1, nx, ny, n_tok, n_embd, f32 scale[n_tok], i8 dati[n_tok*n_embd].
+-static bool lux_emb_leggi(const std::string & f, const mtmd_image_tokens * it, size_t n_embd, std::vector<float> & out) {
++// File <chiave>.emb: "LUXE", u32 versione=2, nx, ny, n_tok, n_embd, char impronta[32], f32 scale[n_tok], i8 dati.
++// Ritorna 0 = assente, 1 = letto, 2 = c'e' ma non vale (altro mmproj, altra griglia, rotto).
++static int lux_emb_leggi(const std::string & f, const mtmd_image_tokens * it, size_t n_embd, const std::string & impronta, std::vector<float> & out) {
+     FILE * fp = fopen(f.c_str(), "rb");
+     if (!fp) {
+-        return false;
++        return 0;
+     }
+     char magic[4];
+     uint32_t h[5];
++    char imp[32];
+     bool ok = fread(magic, 1, 4, fp) == 4 && memcmp(magic, "LUXE", 4) == 0 && fread(h, 4, 5, fp) == 5
+-           && h[0] == 1 && h[1] == it->nx && h[2] == it->ny && h[3] == it->n_tokens() && h[4] == n_embd;
++           && h[0] == 2 && h[1] == it->nx && h[2] == it->ny && h[3] == it->n_tokens() && h[4] == n_embd
++           && fread(imp, 1, 32, fp) == 32 && impronta.size() == 32 && memcmp(imp, impronta.data(), 32) == 0;
+     std::vector<float> scale;
+     std::vector<int8_t> q;
+     if (ok) {
+@@ -2754,8 +2768,8 @@ static bool lux_emb_leggi(const std::string & f, const mtmd_image_tokens * it, s
+     }
+     fclose(fp);
+     if (!ok) {
+-        LOG_WRN("lux-img: %s non valido o di un'altra griglia, si codifica\n", f.c_str());
+-        return false;
++        LOG_WRN("lux-img: %s non valido, di un altro mmproj o di un'altra griglia, si codifica\n", f.c_str());
++        return 2;
+     }
+     out.resize(q.size());
+     for (size_t r = 0; r < scale.size(); r++) {
+@@ -2763,10 +2777,10 @@ static bool lux_emb_leggi(const std::string & f, const mtmd_image_tokens * it, s
+             out[r * n_embd + i] = q[r * n_embd + i] * scale[r];
+         }
+     }
+-    return true;
++    return 1;
+ }
+ 
+-static void lux_emb_scrivi(const std::string & f, const mtmd_image_tokens * it, size_t n_embd, const std::vector<float> & x) {
++static void lux_emb_scrivi(const std::string & f, const mtmd_image_tokens * it, size_t n_embd, const std::string & impronta, const std::vector<float> & x) {
+     const size_t n_tok = x.size() / n_embd;
+     std::vector<float> scale(n_tok);
+     std::vector<int8_t> q(x.size());
+@@ -2784,14 +2798,15 @@ static void lux_emb_scrivi(const std::string & f, const mtmd_image_tokens * it,
+             q[r * n_embd + i] = (int8_t) std::lround(x[r * n_embd + i] / scale[r]);
+         }
+     }
+-    const uint32_t h[5] = { 1, it->nx, it->ny, (uint32_t) n_tok, (uint32_t) n_embd };
++    const uint32_t h[5] = { 2, it->nx, it->ny, (uint32_t) n_tok, (uint32_t) n_embd };
+     const std::string t = f + "." + std::to_string(getpid()) + ".tmp";   // due server sulla stessa cartella
+     FILE * fp = fopen(t.c_str(), "wb");
+     if (!fp) {
+         LOG_WRN("lux-img: non posso scrivere %s\n", t.c_str());
+         return;
+     }
+-    bool ok = fwrite("LUXE", 1, 4, fp) == 4 && fwrite(h, 4, 5, fp) == 5 && fwrite(scale.data(), 4, n_tok, fp) == n_tok
++    bool ok = fwrite("LUXE", 1, 4, fp) == 4 && fwrite(h, 4, 5, fp) == 5
++           && impronta.size() == 32 && fwrite(impronta.data(), 1, 32, fp) == 32 && fwrite(scale.data(), 4, n_tok, fp) == n_tok
+            && fwrite(q.data(), 1, q.size(), fp) == q.size();
+     ok = (fclose(fp) == 0) && ok;
+     if (!ok || rename(t.c_str(), f.c_str()) != 0) {
+@@ -2822,14 +2837,19 @@ static int32_t mtmd_encode_chunk_impl(mtmd_context * ctx, const mtmd_input_chunk
+         const char * arch = getenv("LUX_IMG_ARCHIVIO");
+         const char * tmp  = getenv("LUX_IMG_TMP");
+         const size_t n_embd = (size_t) ctx->n_embd_out();
+-        if ((arch && !it->id_pixel.empty() && lux_emb_leggi(std::string(arch) + "/" + it->id_pixel + ".emb", it, n_embd, out_embd))
+-         || (tmp && !it->id.empty() && lux_emb_leggi(std::string(tmp) + "/" + it->id + ".emb", it, n_embd, out_embd))) {
++        const std::string fa = arch && !it->id_pixel.empty() ? std::string(arch) + "/" + it->id_pixel + ".emb" : "";
++        const std::string ft = tmp && !it->id.empty() ? std::string(tmp) + "/" + it->id + ".emb" : "";
++        const int da_arch = fa.empty() ? 0 : lux_emb_leggi(fa, it, n_embd, ctx->lux_impronta, out_embd);
++        if (da_arch == 1 || (!ft.empty() && lux_emb_leggi(ft, it, n_embd, ctx->lux_impronta, out_embd) == 1)) {
+             LOG_INF("lux-img: vettori riusati (%u token)\n", it->n_tokens());
+             return 0;
+         }
+         const int32_t res = mtmd_encode_impl(ctx, it, out_embd);
+-        if (res == 0 && tmp && !it->id.empty()) {   // ponytail: scrittura sincrona, ~1,6 MB in /dev/shm
+-            lux_emb_scrivi(std::string(tmp) + "/" + it->id + ".emb", it, n_embd, out_embd);
++        if (res == 0 && !ft.empty()) {   // ponytail: scrittura sincrona, ~1,6 MB in /dev/shm
++            lux_emb_scrivi(ft, it, n_embd, ctx->lux_impronta, out_embd);
++        }
++        if (res == 0 && da_arch == 2) {   // D18: ricordo di un altro modello, si rifa' da solo (mai file nuovi nell'archivio)
++            lux_emb_scrivi(fa, it, n_embd, ctx->lux_impronta, out_embd);
+         }
+         return res;
+     } else if (chunk->type == MTMD_INPUT_CHUNK_TYPE_AUDIO) {
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index e7e6e0a23..a12496f43 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -6860,7 +6860,7 @@ void server_routes::init_routes() {
+         const std::string immagine = json_value(body, "immagine", std::string());
+         const int32_t il      = json_value(body, "layer", 34);
+         const int32_t n_layer = llama_model_n_layer(ctx_server.model_tgt);
+-        if (content.empty()) {
++        if (content.empty() && immagine.empty()) {   // 1.27 fase 3: l'immagine da sola (o con "prima") basta
+             res->error(format_error_response("provide `content`", ERROR_TYPE_INVALID_REQUEST));
+             return res;
+         }
+@@ -7007,7 +7007,8 @@ void server_routes::init_routes() {
+                 rifiuta("`immagine`: unreadable image (video not supported)");
+                 return res;
+             }
+-            const std::string testo = std::string(get_media_marker()) + content;   // il segnaposto con cui il server ha creato mctx
++            // luxifer 1.27 fase 3 (l'utente 12/12, D2): "prima" = il contesto prima dell'immagine, per la firma come i testi
++            const std::string testo = json_value(body, "prima", std::string()) + get_media_marker() + content;
+             mtmd_input_text inp = { testo.c_str(), testo.size(), /*add_special*/ true, /*parse_special*/ false };
+             mtmd::input_chunks_ptr chunks(mtmd_input_chunks_init());
+             const mtmd_bitmap * bm[] = { bmp.get() };
+-- 
+2.43.0

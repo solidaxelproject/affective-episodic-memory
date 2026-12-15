@@ -126,3 +126,17 @@ backup completo (posto 4), --scrivi (.bak-pre-firme-se-20261109-230905), aggiorn
 .bak-pre-firma44-0911), SOGLIA_FIRMA 1.904, FORTE_DELTA 0.76, test verdi (test_dominante, test_vettori_firma,
 test_vettori_lettura, test_firma_subito), firma-subito e lux3d riavviati, /salute 640 ricordi. Vettori dello steering
 intatti (sha256). Resta: documento a fine fase (task 8), handoff.
+
+## 09/12/2026: firma indipendente dal modello (decisione dell'utente)
+
+Passaggio dell'agente a Qwen4-35B-A3B: la firma di oggi (coseni sugli assi di Occamy, strati 15-31, mu di Occamy) cambia scala
+con ogni modello e obbliga a rifirmare tutto il Lux. l'utente: [...]; fra
+"lettore fisso" e "firma in un formato che non dipende dal modello" sceglie: "Firma in un formato". Da progettare nel piano
+del passaggio a Qwen4 (formato, conversione delle firme gia' scritte, taratura per modello).
+l'utente 09/12, formato DECISO ([...]): "deve essere una firma che registra nel ricordo la firma emotiva in chiaro in modo
+che [col] nuovo modello si cambia il modello e dopo aver ricreato i vettori emotivi si pilotano con la firma scritta in
+chiaro, in percentuale". Firma = emozioni per nome con la loro percentuale, scritte nel ricordo; lo steering di ogni
+modello nuovo si guida da quella, coi vettori emotivi rifatti per quel modello.
+l'utente 09/12 ([...]): nel ricordo si scrivono in chiaro le percentuali di TUTTE le 44 emozioni; alla rievocazione si
+inietta un solo vettore, quello dell'emozione piu' alta con la sua percentuale; le altre restano per la stabilita'
+iniziale (s0_ricordi, lux_base.py) e per le firme che si avvicinano fra ricordi legati (1.21.0).

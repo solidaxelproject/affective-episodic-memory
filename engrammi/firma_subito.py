@@ -10,24 +10,29 @@ trascinamento (behavioral tagging) e notturna.
                                   che il servizio svuoti la coda (35B spento o servizio fermo = uscita 1)
   firma_subito.py notte DA_TS     notturna: persistenza sugli scartati e omeostato dai nodi nati da DA_TS in poi
 Uso: /data/jspace/venv/bin/python /data/memoria-episodica-affettiva/engrammi/firma_subito.py servizio"""
+import hashlib
 import json
 import math
 import os
 import re
+import shutil
 import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import numpy as np
 import torch
+from PIL import Image
 
-sys.path.insert(0, "/data/memoria-episodica-affettiva")
-sys.path.insert(0, "/data/memoria-episodica-affettiva/engrammi")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # 10/12: repo del file (anche worktree)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import firma_se as F  # noqa: E402
 import memoria  # noqa: E402
 import persistenza  # noqa: E402  (vettore = bge-m3 del messaggio intero, come le abitudini di B5)
 import prepara_messaggi as T  # noqa: E402  (pulisci, contesto_di: gli stessi del tagging; 10/11 senza tagging35b)
+import profilo  # noqa: E402
 
 QUI = os.path.dirname(os.path.abspath(__file__))
 MEM = os.environ.get("MEM_SAM", "/data/workspace/memoria")   # MEM_SAM: copia per i test
@@ -37,7 +42,7 @@ ROTTE = f"{MEM}/coda-firma-rotte.jsonl"
 GIORNATA = f"{MEM}/giornata-firma.jsonl"
 MARKER = os.environ.get("MARKER_NOTTE", "/data/memoria-episodica-affettiva/.ultimo-consolidamento")   # notte-memoria.sh
 URL = os.environ.get("URL_FIRMA", "http://127.0.0.1:8090")
-STATS = os.environ.get("STATS_SE", "/data/memoria-episodica-affettiva/stats-firma-se.pt")
+STATS = os.environ.get("STATS_SE")   # 10/12 (PIANO-AGENTE-QWEN4): senza la variabile (prove) dal profilo del modello
 GIRO_S = float(os.environ.get("GIRO_S", 5))
 FINESTRA = 86400       # contesto e dedup: messaggi delle 24 ore prima, come B3
 TRASCINA = 3600        # behavioral tagging: 60 minuti prima e dopo (Moncada e Viola 2007)
@@ -48,6 +53,10 @@ QUOTA_MIN = 0.25       # almeno un quarto degli engrammi del debole gia' nel for
 G_MIN = 0.25           # S0 del trascinato = S0 propria x g, g = G_MIN + (1 - G_MIN) x quota x forza del forte
 FORZA_PIENA = 3.0      # forza del forte = (z - soglia) / FORZA_PIENA, fra 1/3 (soglia + 1) e 1 (soglia + 3)
 LUX_URL = os.environ.get("LUX_URL", "http://127.0.0.1:8132")
+# 1.27.0 (l'utente 12-13/12, PIANO-1.27-IMMAGINI fase 3): le immagini del turno (riga dell'agente, campo [...])
+IMG_TMP = Path(os.environ.get("LUX_IMG_TMP", "/dev/shm/agente-img"))                           # = LUX_IMG_TMP del server
+ARCHIVIO = Path(os.environ.get("LUX_IMG_ARCHIVIO", "/data/memoria-episodica-affettiva/engrammi/lux-immagini"))   # D6, D8
+MARCA = "\x1eimg:"   # = lux_base.MARCA
 FERMA_MAX = 600        # recupera: secondi senza che la coda avanzi = servizio fermo o 35B spento
 TIENI = 3 * 86400      # B7: il registro tiene 3 giorni (e tutto quello dal marker della notturna meno un giorno)
 POTA_OGNI = 6 * 3600   # B7: ogni quanto il servizio pota il registro
@@ -123,10 +132,18 @@ _st = {}
 
 
 def stats():
+    global FORTE_DELTA
     if not _st:
-        s = torch.load(STATS, weights_only=False)
-        F.usa(s.get("vettori", "/data/jspace/out-occamy/vettori-firma.pt"))   # 09/11: i vettori delle statistiche
+        try:
+            p = None if STATS else profilo.attivo(URL)
+        except profilo.Mancante as e:
+            raise Aspetta(str(e))
+        s = torch.load(STATS or p["stats_firma"], weights_only=False)
+        F.usa(s.get("vettori", "/data/jspace/out-occamy/vettori-firma.pt"), p and p["stato"])   # 09/11: i vettori delle statistiche
         assert F.vettori()[0] == s["assi"] and len(s["mean"]) == len(s["assi"]), "vettori e statistiche diversi"
+        if p and F.vettori()[1][F.STRATI[0]].shape[1] != p["larghezza"]:   # 10/12: mai messaggi persi per la larghezza
+            raise Aspetta(f"vettori della firma non lunghi {p['larghezza']} come il modello {p['nome']}")
+        FORTE_DELTA = s.get("forte_delta", FORTE_DELTA)   # 10/12: tarato col modello (Qwen4) o il valore di Occamy
         _st.update(s=s, mean=s["mean"].double().numpy(), sd=np.sqrt(s["M2"].double().numpy() / max(s["n"] - 1, 1)),
                    mu={l: s["mu"][l].double().numpy() for l in F.STRATI})
     return _st
@@ -142,11 +159,12 @@ def controlla_lettore():
         raise Aspetta(f"lettore {mod} diverso da quello delle statistiche ({stats()['s']['lettore']})")
 
 
-def firma(contesto, testo):
-    """(firma {asse: z}, salienza, dominante); errori di rete o binario senza somme = Aspetta"""
+def firma(contesto, testo, png=None):
+    """(firma {asse: z}, salienza, dominante); errori di rete o binario senza somme = Aspetta. 1.27.0: png = byte
+    dell'immagine (D2)"""
     st = stats()
     try:
-        r = F.firma_server(contesto, testo, URL, st["mu"])
+        r = F.proietta(F.diff_server_immagine(contesto, png, URL, st["mu"])) if png is not None else F.firma_server(contesto, testo, URL, st["mu"])
     except urllib.error.HTTPError as e:
         if e.code < 500:   # il server rifiuta questo testo: la firma di questo messaggio non si fa
             raise ValueError(f"lettore: HTTP {e.code}")
@@ -193,13 +211,14 @@ def _lux(rotta, corpo, attesa=30):
         raise Aspetta(f"servizio del Lux non risponde ({e})")
 
 
-def nodo(v, fonte, cattura=None):
+def nodo(v, fonte, cattura=None, legati=()):
     """1.20.0: il ricordo nel Lux (POST /aggiungi: stesso testo = stesso ricordo, come faceva memoria.add_node) -> nid.
     Il Lux lo rifiuta (400) = ValueError: la voce si segna "errore" e la coda va avanti"""
     corpo = {"testo": v["testo"], "firma": v["firma"], "dominante": v["dominante"], "fonte": fonte, "ts": v["ts"],
              "classe": "letto" if URL_RE.search(v["testo"]) else "vissuto", "voluto": 1 if v.get("forzato") else 0,
              "cattura": cattura, "salienza": v["salienza"],
-             "siti": [x for x in (v.get("siti") or []) if isinstance(x, str)]}   # 1.24.0: i siti letti (PIANO-1.24-FONTI)
+             "siti": [x for x in (v.get("siti") or []) if isinstance(x, str)],   # 1.24.0: i siti letti (PIANO-1.24-FONTI)
+             "legati": list(legati)}   # 1.27.0: archi {visivo} del ricordo-immagine
     try:
         return _lux("/aggiungi", corpo, attesa=120)["nid"]
     except urllib.error.HTTPError as e:
@@ -228,9 +247,10 @@ def _trascina(reg, v, forte, g):
     except ValueError as e:   # resta scartato (la persistenza lo vede ancora), con l'errore
         _annota(reg, dict(v, esito="scartato", errore=str(e)))
         log.warning("trascinato rifiutato dal Lux: %s (%s)", e, v["testo"][:60])
-        return
+        return None
     _annota(reg, dict(v, esito="trascinato", nid=nid, da=forte["nid"], cattura=g))
     log.info("TRASCINATO da %s (z=%.2f, g=%.2f) %s", forte["nid"], v["salienza"], g, v["testo"][:60])
+    return nid
 
 
 def elabora(m, reg):
@@ -289,6 +309,115 @@ def elabora(m, reg):
     return True
 
 
+# ---------- immagini (1.27.0) ----------
+
+def _togli(sha):
+    """D5: l'immagine scartata (o gia' nell'archivio) lascia l'area temporanea"""
+    for f in (IMG_TMP / f"{sha}.png", IMG_TMP / f"{sha}.emb"):
+        f.unlink(missing_ok=True)
+
+
+def _archivia(sha):
+    """D8: la PNG a 16 bit diventa WebP senza perdita nell'archivio, i vettori la seguono; -> impronta dei pixel"""
+    im = Image.open(IMG_TMP / f"{sha}.png").convert("RGB")
+    px = hashlib.sha256(np.asarray(im).tobytes()).hexdigest()
+    ARCHIVIO.mkdir(parents=True, exist_ok=True)
+    if not (ARCHIVIO / f"{px}.webp").exists():
+        im.save(ARCHIVIO / f".{px}.webp.tmp", "WEBP", lossless=True, quality=100, method=6)
+        os.replace(ARCHIVIO / f".{px}.webp.tmp", ARCHIVIO / f"{px}.webp")
+    e = IMG_TMP / f"{sha}.emb"
+    if e.exists() and not (ARCHIVIO / f"{px}.emb").exists():
+        shutil.copyfile(e, ARCHIVIO / f".{px}.emb.tmp")
+        os.replace(ARCHIVIO / f".{px}.emb.tmp", ARCHIVIO / f"{px}.emb")
+    return px
+
+
+def _voce_di(reg, ts, autore):
+    """la voce del registro di un messaggio del turno (non un'immagine), o None"""
+    return next((v for v in reg.values() if v["ts"] == ts and v.get("autore") == autore
+                 and not str(v.get("testo", "")).startswith(MARCA)), None) if ts is not None else None
+
+
+def _legato(reg, v, g, contesto):
+    """D13: il ricordo della voce v per l'arco {visivo}. Gia' ricordo = il suo nid; scartata o corta = trascinata
+    dall'immagine; doppione = il ricordo dello stesso testo nelle 24 ore; errore o assente = niente arco"""
+    if v is None:
+        return None
+    if v.get("esito") in ("nodo", "trascinato"):
+        return v["nid"]
+    if v.get("esito") == "doppione":   # revisione 13/12: anche il gemello scartato si trascina
+        x = next((x for x in _vivi(reg, v["ts"]) if _dedup(x) == _dedup(v) and x.get("esito") in ("nodo", "trascinato", "scartato")), None)
+        return _legato(reg, x, g, contesto)
+    if v.get("esito") == "scartato":
+        return _trascina(reg, v, {"nid": "immagine"}, g)
+    t = T.pulisci(v.get("testo") or "")
+    if v.get("esito") == "corto" and t and t.strip():   # revisione 13/12: mai ragionamenti o artefatti (pulisci = None)
+        f, sal, dom = firma(contesto, t.strip())   # corta: la firma non era stata fatta
+        return _trascina(reg, dict(v, testo=t.strip(), firma=f, salienza=sal, dominante=dom, forzato=False), {"nid": "immagine"}, g)
+    return None
+
+
+def immagini(m, reg):
+    """1.27.0 (l'utente 12-13/12, D2 D5 D8 D10 D13): ogni immagine della riga dell'agente si firma come i testi (contesto delle
+    24 ore, stessa soglia). Sopra: archivio (WebP e vettori), risposta e messaggio legati (trascinati se sotto soglia),
+    ricordo-immagine nel Lux. Sotto: si scarta. Una voce del registro per immagine: rifarla non cambia niente"""
+    for k, sha in enumerate(m.get("immagini") or []):
+        voce = {"ts": m["ts"] + (k + 1) / 1000, "testo": MARCA + sha, "autore": m.get("mittente", ""), "flusso": m.get("flusso")}
+        if _chiave(voce) in reg:
+            continue
+        png = IMG_TMP / f"{sha}.png"
+        if not png.exists():   # area temporanea svuotata (riavvio del PC) prima della firma
+            _annota(reg, dict(voce, esito="immagine persa"))
+            continue
+        try:   # revisione 13/12: un errore di questa immagine non ferma la coda (Aspetta si', il giro riprende da qui)
+            _immagine(m, reg, sha, voce, png)
+        except Aspetta:
+            raise
+        except (ValueError, OSError) as e:   # PIL (UnidentifiedImageError e' un OSError), disco, Lux che rifiuta (400)
+            _annota(reg, dict(voce, esito="errore", errore=str(e)))
+            log.warning("immagine non elaborata: %s (%s)", e, sha[:12])
+
+
+def _immagine(m, reg, sha, voce, png):
+    """una immagine di immagini(): firma, poi archivio e ricordo o scarto"""
+    contesto = T.contesto_di([x["testo"] for x in _vivi(reg, m["ts"])])
+    # l'utente 13/12 notte (PIANO-1.27-FOTO-RAGIONAMENTO): la firma del ragionamento del turno; senza, o rifiutato dal
+    # lettore, quella della risposta. Mai piu' la lettura dell'immagine (i vettori .emb li scrive luxifer con la chat)
+    risposta = (T.pulisci(m["testo"]) or "").strip()
+    testo = (m.get("ragionamento") or "").strip() or risposta
+    if not testo:   # risposta che pulisci scarta (artefatto) e niente ragionamento
+        _annota(reg, dict(voce, esito="immagine scartata", errore="nessun testo da firmare"))
+        _togli(sha)
+        log.warning("IMMAGINE SCARTATA senza testo da firmare %s", sha[:12])
+        return
+    try:
+        f, sal, dom = firma(contesto, testo)
+    except ValueError:
+        if testo == risposta or not risposta:
+            raise
+        f, sal, dom = firma(contesto, risposta)
+    voce.update(firma=f, salienza=sal, dominante=dom)
+    soglia = stats()["s"]["soglia"]
+    if sal < soglia:
+        _annota(reg, dict(voce, esito="immagine scartata"))   # prima il registro, poi i file (crash in mezzo: avanzi
+        _togli(sha)                                             # che la notturna toglie)
+        log.info("IMMAGINE SCARTATA (z=%.2f) %s", sal, sha[:12])
+        return
+    px = _archivia(sha)
+    g = round(G_MIN + (1 - G_MIN) * min(1.0, max(1 / 3, (sal - soglia) / FORZA_PIENA)), 4)   # D13: quota 1
+    legati = [n for v in (_voce_di(reg, m["ts"], m.get("autore")), _voce_di(reg, m.get("messaggio"), m.get("mittente")))
+              for n in [_legato(reg, v, g, contesto)] if n is not None]
+    if not legati:   # D13 (revisione 13/12): un'immagine non entra mai senza la sua descrizione
+        _annota(reg, dict(voce, esito="immagine scartata", errore="nessun ricordo da legare"))
+        _togli(sha)
+        log.warning("IMMAGINE SCARTATA senza legati %s", sha[:12])
+        return
+    nid = nodo(dict(voce, testo=MARCA + px), voce["autore"], legati=legati)
+    _annota(reg, dict(voce, esito="immagine", nid=nid, legati=legati))   # prima del _togli: un crash in mezzo non
+    _togli(sha)                                                         # la fa diventare "immagine persa"
+    log.info("IMMAGINE %s (z=%.2f, %s) legata a %s", nid, sal, dom, legati)
+
+
 # ---------- coda ----------
 
 def _pos():
@@ -328,6 +457,7 @@ def giro():
             log.warning("riga rotta saltata: %s", riga[:80])
         else:
             elabora(m, reg)
+            immagini(m, reg)   # 1.27.0
         p += len(riga) + 1
         _segna(p)
         fatte += 1
@@ -431,7 +561,7 @@ def notte(da_ts):
             log.warning("abitudine rifiutata dal Lux: %s (%s)", e, testo[:60])
             return None
 
-    firme = [v["firma"] for v in voci if v["esito"] in ("nodo", "trascinato")]
+    firme = [v["firma"] for v in voci if v["esito"] in ("nodo", "trascinato", "immagine")]
     if firme:   # prima della persistenza: se fallisce, la notte dopo rifa' tutto senza contare due volte eco e temi
         T.imprimi_omeostato(firme)
     try:
@@ -445,6 +575,9 @@ def notte(da_ts):
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    # Schemi fase 4 (l'utente 14/12, S13): registro dei turni veri in schemi/turni/ (PIANO-SCHEMI-FASE4.md)
+    import traccia
+    traccia.accendi(f"firma-{cmd or 'aiuto'}")
     if cmd == "servizio":
         servizio()
     elif cmd == "recupera":

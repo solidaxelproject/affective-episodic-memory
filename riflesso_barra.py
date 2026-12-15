@@ -16,6 +16,16 @@ def _segna_volo():
             pass
 
 
+def _segna_pensatoio():
+    """l'utente 14/12 (PIANO-NOTTURNA-SUBITO): quanti stream del pensatoio sono aperti verso il 35B"""
+    with _volo_lock:
+        try:
+            Path(PENS_VOLO + ".tmp").write_text(str(len(S._pens_vivi)))
+            os.replace(PENS_VOLO + ".tmp", PENS_VOLO)
+        except OSError:
+            pass
+
+
 def _segna_fase(f):
     """24/10: cosa sta facendo l'agente (legge, pensa, scrive, tool; vuoto = ferma), per l'emoji nel suo nome
     in chat (~/.local/bin/barra-prefill). Si scrive solo quando cambia"""
@@ -31,6 +41,7 @@ def _segna_fase(f):
 
 
 VOLO = "/tmp/chat-in-volo"
+PENS_VOLO = "/tmp/pensatoio-in-volo"   # l'utente 14/12 (PIANO-NOTTURNA-SUBITO): lo legge il pulsante della notturna
 FASE = "/tmp/fase"
 _volo_lock = threading.Lock()
 _fase = [None]

@@ -36,7 +36,8 @@ if not FINTO:
                    capture_output=True, env=dict(os.environ, LUX_DIR=f"{TMP}/lux"))   # 1.20.0: copia migrata
     os.environ.update(MEM_SAM=f"{TMP}/mem", LUX_DIR=f"{TMP}/lux", URL_FIRMA=f"http://127.0.0.1:{PORTA}", GIRO_S="0.2",
                       MARKER_NOTTE=f"{TMP}/nessun-marker",   # B7: senza marker la potatura tiene tutto
-                      LUX_URL="http://127.0.0.1:18132", LUX_PORTA="18132")   # servizio del Lux sulla copia (cattura)
+                      LUX_URL="http://127.0.0.1:18132", LUX_PORTA="18132",   # servizio del Lux sulla copia (cattura)
+                      STATS_SE=STATS_VERE)   # 10/12 (PIANO-AGENTE-QWEN4): statistiche di Occamy, senza profilo
 
 import firma_subito as FS  # noqa: E402
 import firma_chiaro  # noqa: E402  (1.26.0: /ricordo con la firma in chiaro)
@@ -533,7 +534,7 @@ proc.kill()
 proc.wait()
 codice = r"""
 import json, os, sys
-sys.path.insert(0, "/data/memoria-episodica-affettiva")
+sys.path.insert(0, os.environ["RADICE"])   # 10/12: il repo del test (anche worktree)
 import riflesso as R
 import riflesso_firma as FI
 C = os.environ["CODA_FIRMA"]
@@ -567,15 +568,15 @@ assert [x["autore"] for x in righe()] == ["@utente:localhost"]
 lungo = "parola " * 5000
 FI._accoda_firma("chat", "[utente] lungo", 1.0, fin(lungo))
 assert righe()[1]["testo"] == lungo.strip()
-src = open("/data/memoria-episodica-affettiva/riflesso.py").read()
-i = src.index("_accoda_firma(flusso, ultimo, arrivo, self._esito)")
+src = open(os.path.join(os.environ["RADICE"], "riflesso.py")).read()
+i = src.index("_accoda_firma(flusso, ultimo, arrivo, self._esito")   # 10/12: dalla 1.24.0 anche self._siti
 assert "try:" in src[i - 40:i] and "except Exception" in src[i:i + 120]   # un errore non tocca la risposta
 j, k = src.index("ultimo = next("), src.index("ora = MD._ora_arrivo(d.get(\"messages\"")
 assert j < k   # il messaggio dell'utente si prende prima dell'ora e dei metadati
 print("riflesso ok")
 """
 r = subprocess.run(["python3", "-c", codice], capture_output=True, text=True,
-                   env=dict(os.environ, CODA_FIRMA=f"{TMP}/coda-riflesso.jsonl"))
+                   env=dict(os.environ, CODA_FIRMA=f"{TMP}/coda-riflesso.jsonl", RADICE=os.path.dirname(QUI)))
 assert r.returncode == 0 and "riflesso ok" in r.stdout, r.stdout + r.stderr
 
 # ---------- 16. servizio del Lux 1.20.0 ----------

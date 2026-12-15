@@ -89,6 +89,13 @@ if __name__ == "__main__":
         L.smentisci(o)
         L.salva_stato()
         print(cod)
+    elif cmd == "testi":   # l'utente 14/12 (PIANO-TOGLI-RICORDI): cosa c'e' in questi ricordi, prima di toglierli
+        L = Lux.struttura(DIR)
+        for n in map(int, sys.argv[2:]):
+            r = L.ricordi.get(n)
+            print(f"{n}: " + (f"{r['classe']}, {r['testo'][:160]!r}" if r else "SCONOSCIUTO"))
+    elif cmd == "togli":   # l'utente 14/12 (PIANO-TOGLI-RICORDI): SOLO a servizio fermo (lo fa ~/.local/bin/togli-ricordi)
+        print(json.dumps(togli_ricordi(list(map(int, sys.argv[2:])))))
     elif cmd == "richiama":
         L = Lux()
         for nid, p in L.richiama(sys.argv[2]):

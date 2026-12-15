@@ -1,0 +1,163 @@
+From e4e5a49f623b015f2788730969c26d0ca73a3419 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 05/12] luxifer v4: control vector largo n_embd*hc su qwen4exp,
+ una parte per corrente (T9, scelta A dell'utente 04/12)
+
+Un vettore da n_embd resta valido e va uguale su ogni corrente (comportamento di prima).
+Prove: collaudo-luxifer-fn/test-cvec-largo.py 6/6 senza cache degli esperti.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJUHgpQjN6rCbqCZTU
+---
+ include/llama.h                 |  2 ++
+ src/llama-adapter.cpp           | 24 +++++++++++++++++++++---
+ src/llama-adapter.h             |  4 ++++
+ tools/server/server-context.cpp | 12 +++++++++---
+ tools/server/server-task.h      |  1 +
+ 5 files changed, 37 insertions(+), 6 deletions(-)
+
+diff --git a/include/llama.h b/include/llama.h
+index 6c6627bd7..3351c8e20 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -600,6 +600,8 @@ extern "C" {
+     LLAMA_API int32_t llama_model_n_embd       (const struct llama_model * model);
+     LLAMA_API int32_t llama_model_n_embd_inp   (const struct llama_model * model);
+     LLAMA_API int32_t llama_model_n_embd_out   (const struct llama_model * model);
++    // luxifer v4: lunghezza per strato del control vector (n_embd*hc su qwen4exp, n_embd sugli altri)
++    LLAMA_API int32_t llama_model_n_embd_cvec  (const struct llama_model * model);
+     LLAMA_API int32_t llama_model_n_layer      (const struct llama_model * model);
+     LLAMA_API int32_t llama_model_n_layer_nextn(const struct llama_model * model);
+     LLAMA_API int32_t llama_model_n_head       (const struct llama_model * model);
+diff --git a/src/llama-adapter.cpp b/src/llama-adapter.cpp
+index 58dc2bff7..2a93007d8 100644
+--- a/src/llama-adapter.cpp
++++ b/src/llama-adapter.cpp
+@@ -21,9 +21,22 @@ ggml_tensor * llama_adapter_cvec::tensor_for(int il) const {
+     return tensors[il];
+ }
+ 
++int32_t llama_adapter_cvec::width(const llama_model & model) {
++    const auto & hparams = model.hparams;
++    return model.arch == LLM_ARCH_QWEN4EXP ? hparams.n_embd * hparams.dsv4_hc_mult : hparams.n_embd;
++}
++
++int32_t llama_model_n_embd_cvec(const llama_model * model) {
++    return llama_adapter_cvec::width(*model);
++}
++
+ ggml_tensor * llama_adapter_cvec::apply_to(ggml_context * ctx, ggml_tensor * cur, int  il) const {
+     ggml_tensor * layer_dir = tensor_for(il);
+     if (layer_dir != nullptr) {
++        if (layer_dir->ne[0] != cur->ne[0]) {
++            // luxifer v4: vettore largo [n_embd*hc] sopra le correnti [n_embd, hc, n_tokens], una parte per corrente
++            layer_dir = ggml_reshape_2d(ctx, layer_dir, cur->ne[0], layer_dir->ne[0] / cur->ne[0]);
++        }
+         if (relative) {
+             // h += rms(h) * dir, per token; with dir premultiplied by alpha*sqrt(n_embd)
+             // this equals h += alpha*||h||*dir_unit (parity with the HF-lab hook injection)
+@@ -80,7 +93,7 @@ bool llama_adapter_cvec::init(const llama_model & model) {
+             LLAMA_LOG_ERROR("%s: failed to allocate context for control vector\n", __func__);
+             return false;
+         }
+-        ggml_tensor * tensor = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, hparams.n_embd);
++        ggml_tensor * tensor = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, width(model));
+         tensors.push_back(tensor);
+     }
+ 
+@@ -120,7 +133,8 @@ bool llama_adapter_cvec::apply(
+         return true;
+     }
+ 
+-    if (n_embd != (int) hparams.n_embd) {
++    const int32_t w = width(model);
++    if (n_embd != (int) hparams.n_embd && n_embd != w) {
+         LLAMA_LOG_ERROR("%s: control vector n_embd does not match model\n", __func__);
+         return false;
+     }
+@@ -139,7 +153,11 @@ bool llama_adapter_cvec::apply(
+ 
+         const size_t off = n_embd * (il - 1); // buffer doesn't have data for layer 0, since it's never present
+         if (off + n_embd <= len) {
+-            ggml_backend_tensor_set(tensors[il], data + off, 0, n_embd * ggml_element_size(tensors[il]));
++            // un vettore da n_embd su un modello largo va uguale su ogni corrente (il comportamento di prima)
++            for (int32_t c = 0; c < w / n_embd; c++) {
++                ggml_backend_tensor_set(tensors[il], data + off, c * n_embd * ggml_element_size(tensors[il]),
++                                        n_embd * ggml_element_size(tensors[il]));
++            }
+         }
+     }
+ 
+diff --git a/src/llama-adapter.h b/src/llama-adapter.h
+index 4bb81691b..8c6cd368a 100644
+--- a/src/llama-adapter.h
++++ b/src/llama-adapter.h
+@@ -17,6 +17,10 @@
+ struct llama_adapter_cvec {
+     ggml_tensor * tensor_for(int il) const;
+ 
++    // luxifer v4 (l'utente 04/12, scelta A): lunghezza del vettore di uno strato; su qwen4exp n_embd*hc, una parte per
++    // corrente del residuo (lo stato intero della lente), sugli altri modelli n_embd
++    static int32_t width(const llama_model & model);
++
+     ggml_tensor * apply_to(ggml_context * ctx, ggml_tensor * cur, int  il) const;
+ 
+     bool apply(
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 9c98eefea..f24b65ff5 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -3481,7 +3481,7 @@ private:
+                     // luxifer: runs on the main loop thread, never while yielding (declined above): no race with the graph
+                     const float * data = task.cvec_data.empty() ? nullptr : task.cvec_data.data();
+                     const int32_t ret  = llama_set_adapter_cvec_ext(ctx_tgt, data, task.cvec_data.size(),
+-                                                                    llama_model_n_embd(model_tgt),
++                                                                    task.cvec_n_embd > 0 ? task.cvec_n_embd : llama_model_n_embd(model_tgt),
+                                                                     task.cvec_il_start, task.cvec_il_end,
+                                                                     task.cvec_relative);
+                     if (ret != 0) {
+@@ -6766,8 +6766,12 @@ void server_routes::init_routes() {
+         auto res = create_response();
+         const json body = json::parse(req.body);
+ 
+-        const int32_t n_embd  = llama_model_n_embd(ctx_server.model_tgt);
+-        const int32_t n_layer = llama_model_n_layer(ctx_server.model_tgt);
++        // luxifer v4 (04/12): su qwen4exp il vettore di uno strato e' largo n_embd*hc (una parte per corrente);
++        // uno da n_embd resta valido e va uguale su ogni corrente. Tutti gli strati di una richiesta, stessa lunghezza.
++        const int32_t n_embd_m = llama_model_n_embd(ctx_server.model_tgt);
++        const int32_t n_largo  = llama_model_n_embd_cvec(ctx_server.model_tgt);
++        const int32_t n_layer  = llama_model_n_layer(ctx_server.model_tgt);
++        int32_t n_embd = n_embd_m;
+ 
+         server_task task(SERVER_TASK_TYPE_SET_CVEC);
+ 
+@@ -6797,6 +6801,7 @@ void server_routes::init_routes() {
+                 res->error(format_error_response("provide `layers`, `vector` or `clear: true`", ERROR_TYPE_INVALID_REQUEST));
+                 return res;
+             }
++            n_embd = (int32_t) rows.begin()->second.size() == n_largo ? n_largo : n_embd_m;
+             for (const auto & [il, v] : rows) {
+                 if (il < 1 || il >= n_layer) {
+                     res->error(format_error_response(string_format(
+@@ -6810,6 +6815,7 @@ void server_routes::init_routes() {
+                 }
+             }
+ 
++            task.cvec_n_embd   = n_embd;
+             task.cvec_il_start = rows.begin()->first;
+             task.cvec_il_end   = rows.rbegin()->first;
+             task.cvec_data.assign((size_t) n_embd * task.cvec_il_end, 0.0f);
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index f2f902255..3f679fdef 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -261,6 +261,7 @@ struct server_task {
+     std::vector<float> cvec_data;
+     int32_t cvec_il_start  = 0;
+     int32_t cvec_il_end    = 0;
++    int32_t cvec_n_embd    = 0;   // luxifer v4: floats per layer (n_embd, or n_embd*hc on qwen4exp)
+     bool    cvec_relative  = false; // h += rms(h)*dir instead of h += dir
+ 
+     // used by SERVER_TASK_TYPE_TTS
+-- 
+2.43.0

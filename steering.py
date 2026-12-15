@@ -14,6 +14,7 @@ QUI = os.path.dirname(os.path.abspath(__file__))
 TABELLA = os.path.join(QUI, "engrammi", "DOSI-EMOZIONI.md")
 EN = {x["it"]: x["en"] for x in json.load(open(os.path.join(QUI, "emozioni.json")))}
 STRATI = list(range(15, 32))   # 26/10: si inietta fino a L31
+LARGHEZZA = 2048   # 10/12 (PIANO-AGENTE-QWEN4): valori per strato; usa() la prende dal profilo del modello
 # fonte di ogni emozione della ruota = quella delle prove che hanno dato la fascia (vettori_firma, 31/10); terrore e
 # stupore: le scene proprie; vigilanza: sé-nuovo, quello della diade con attesa. Ordine = quello della pagina del
 # confronto (prima le 16 con fascia), poi le 8 senza fascia.
@@ -24,6 +25,7 @@ FONTI = {**dict.fromkeys(["gioia", "fiducia", "paura", "sorpresa", "tristezza", 
          **dict.fromkeys(["accettazione", "apprensione", "distrazione", "noia", "fastidio"], "sé-nuovo"),
          "malinconia": "sé-esterno"}
 DIADI = {"terrore": "paura", "stupore": "sorpresa", "vigilanza": "attesa"}   # 30/10: vigilanza = diade con attesa
+DIADI_GRIGLIA = dict(DIADI)   # 10/12: su Qwen4 (profilo "diadi_griglia": false) le tre col vettore da solo
 # 31/10 (l'utente, ruota di Plutchik): le 8 diadi fra primarie vicine, ognuna alla stessa posizione della sua fascia
 RUOTA = {"amore": ("gioia", "fiducia"), "sottomissione": ("fiducia", "paura"), "soggezione": ("paura", "sorpresa"),
          "disapprovazione": ("sorpresa", "tristezza"), "rimorso": ("tristezza", "disgusto"),
@@ -34,11 +36,19 @@ DIADI_24 = [*RUOTA, "colpa", "curiosità", "disperazione", "incredulità", "invi
 _vettori, _norme = {}, {}
 
 
+def _dose_ok(x):
+    try:
+        return all(float(p) >= 0 for p in x.split("+"))
+    except ValueError:
+        return False
+
+
 def _righe():
+    """10/12 (PIANO-AGENTE-QWEN4): una cella di dose che non e' un numero ("-" della tabella di Qwen4) = vuota (inaccessibile)"""
     for riga in open(TABELLA):
         c = [x.strip() for x in riga.split("|")[1:-1]]
         if len(c) >= 3:
-            yield c
+            yield [c[0], *(x if _dose_ok(x) else "" for x in c[1:3]), *c[3:]]
 
 
 def fasce():
@@ -92,7 +102,7 @@ def layers(fonte, norme, e, strati, dose):
     in forma, calcolate da torch (cosi' i conti escono identici al bit a quelli delle prove);
     e = "a" oppure "a:da+b:db" (27/10, l'utente: ognuno alla sua dose; senza ":" vale dose). La dose e' tarata in HF
     (h += dose*||h||*dir); il server relativo fa h += rms(h)*v, da qui sqrt(2048). Conti in float32 come torch."""
-    parti = [(x.split(":")[0], np.float32((float(x.split(":")[1]) if ":" in x else dose) * np.sqrt(2048)))
+    parti = [(x.split(":")[0], np.float32((float(x.split(":")[1]) if ":" in x else dose) * np.sqrt(LARGHEZZA)))
              for x in e.split("+")]
     out = {}
     for l in strati:
@@ -103,6 +113,19 @@ def layers(fonte, norme, e, strati, dose):
     return out
 
 
+def usa(p):
+    """10/12 (PIANO-AGENTE-QWEN4, fase 0): vettori, tabella delle dosi e larghezza dal profilo del modello in servizio
+    (profilo.py); le cache si svuotano solo se cambiano"""
+    global O, VETTORI, TABELLA, LARGHEZZA, DIADI
+    O = p["steering_out"]
+    nuovi = (f"{O}/vettori-steering.npz", p["dosi"], p["larghezza"])
+    DIADI = dict(DIADI_GRIGLIA) if p["diadi_griglia"] else {}
+    if nuovi != (VETTORI, TABELLA, LARGHEZZA):
+        _vettori.clear()
+        _norme.clear()
+        VETTORI, TABELLA, LARGHEZZA = nuovi
+
+
 def vettori():
     """({asse inglese: {strato: vettore}}, {asse: {strato: norma}}) dal npz (caricato una volta)"""
     if not _vettori:
@@ -111,6 +134,8 @@ def vettori():
             raise RuntimeError(f"{VETTORI} non aggiornato: rilanciare esporta_vettori_steering.py")
         s = z["strati"].tolist()
         v = {a: dict(zip(s, z[a])) for a in z.files if a not in ("strati", "fonte") and not a.endswith("|norma")}
+        if any(len(x) != LARGHEZZA for d in v.values() for x in d.values()):   # mai vettori di un altro modello
+            raise RuntimeError(f"{VETTORI}: vettori non lunghi {LARGHEZZA}")
         _norme.update({a: dict(zip(s, z[f"{a}|norma"])) for a in v})
         _vettori.update(v)   # per ultimo: un altro thread vede o tutto o niente
     return _vettori, _norme

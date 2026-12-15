@@ -1,0 +1,99 @@
+From b534222042db9c1ad7c79c100a604340402aa6cc Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 04/12] luxifer v4: correzioni dalla revisione del codice (T6)
+
+- l_out/l_hc solo nei contesti con cb_eval (/lux-read): in generazione restavano allocati (~840 MB)
+- checkpoint che perde il nome = copia, la cache dei prompt e i figli tengono il loro (niente const_cast)
+- checkpoint_tag troncato a 64 byte (limite del file dello slot)
+- speculative.cpp come l'ufficiale: la tolleranza al desync serviva agli embedding grezzi, esclusi (D1)
+- via due include inutili
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJUHgpQjN6rCbqCZTU
+---
+ common/speculative.cpp          |  7 +------
+ src/models/qwen4exp.cpp         |  5 +++--
+ tools/server/server-context.cpp | 14 +++++++-------
+ 3 files changed, 11 insertions(+), 15 deletions(-)
+
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index befae3269..db54aef53 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -2197,12 +2197,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+                 llama_set_nextn_layer_offset(ctx_dft, 0); // restore default for non-draft decodes
+             }
+             if (!ok) {
+-                // luxifer: if the draft desyncs (position gap), wipe the draft memory and
+-                // skip speculation for this round instead of failing the whole request.
+-                // Proposals are always verified by the target, so this only costs speed.
+-                SPC_WRN("%s", "draft desynced: clearing draft memory, skipping speculation\n");
+-                llama_memory_seq_rm(mem_dft, -1, -1, -1);
+-                return true;
++                return false;
+             }
+         }
+ 
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index cc815b0ad..000c6e416 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -568,8 +568,9 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+         cb(res_hc, "l_last", il);
+ 
+         // luxifer v3: "l_out-<il>" = media delle correnti hc del residuo [n_embd, n_tokens], lo stato che leggono
+-        // /lux-read e la J-lens (nella patch originale solo con LLAMA_QSA_L_OUT=1; qui sempre)
+-        {
++        // /lux-read e la J-lens. luxifer v4 (revisione 04/12): solo nei contesti con un lettore (cb_eval, come il
++        // contesto di /lux-read); nodi senza utilizzatori resterebbero allocati (~840 MB in generazione)
++        if (cparams.cb_eval) {
+             const int64_t nt = res_hc->ne[2];
+             ggml_tensor * lo = ggml_cont(ctx0, ggml_view_2d(ctx0, res_hc, n_embd, nt, res_hc->nb[2], 0));
+             for (int64_t c = 1; c < hc; ++c) {
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 7d6580eb0..9c98eefea 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -27,13 +27,11 @@
+ 
+ #include <algorithm>
+ #include <map>
+-#include <cmath>
+ #include <cstddef>
+ #include <cstring>
+ #include <cinttypes>
+ #include <deque>
+ #include <exception>
+-#include <limits>
+ #include <memory>
+ #include <mutex>
+ #include <filesystem>
+@@ -2815,11 +2813,13 @@ private:
+             cur.tag = tag_ereditato;
+         }
+         if (!cur.tag.empty()) {
+-            // i checkpoint sono condivisi come const (anche con la cache dei prompt): il nome e' unico ovunque,
+-            // quindi lo si toglie sull'oggetto stesso invece di copiarne i dati
+-            for (const auto & c : slot.prompt.checkpoints) {
++            // i checkpoint sono condivisi in sola lettura (anche con la cache dei prompt e i figli): chi perde il nome
++            // diventa una copia, cosi' la cache tiene il suo (luxifer v4, revisione 04/12)
++            for (auto & c : slot.prompt.checkpoints) {
+                 if (c->tag == cur.tag) {
+-                    const_cast<common_prompt_checkpoint &>(*c).tag.clear();
++                    auto copia = std::make_shared<common_prompt_checkpoint>(*c);
++                    copia->tag.clear();
++                    c = std::move(copia);
+                 }
+             }
+         }
+@@ -5489,7 +5489,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+                     data);
+ 
+             task.apply_chat_session(chat_session);
+-            task.params.checkpoint_tag = json_value(data, "checkpoint_tag", std::string());   // luxifer 10/11
++            task.params.checkpoint_tag = json_value(data, "checkpoint_tag", std::string()).substr(0, 64);   // luxifer 10/11; 64 byte = limite del file dello slot
+             task.params.checkpoint_at  = json_value(data, "checkpoint_at", std::vector<int32_t>());   // luxifer-fn 23/11
+ 
+             task.id_slot = json_value(data, "id_slot", -1);
+-- 
+2.43.0

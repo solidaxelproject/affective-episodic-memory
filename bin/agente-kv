@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# agente-kv - la KV della chat dell'agente su disco, e di nuovo nello slot al riavvio (20/10/2026).
+# Uso: agente-kv salva        copia chat.kv (la copia in RAM che il riflesso salva a fine di ogni
+#                          risposta) su SSD, con l'impronta della sessione: id + hash del prompt di sistema
+#      agente-kv ripristina   rimette chat.kv nello slot del 35B SOLO se l'impronta e' la stessa
+#                          (stessa sessione, prompt di sistema non cambiato); altrimenti non fa niente
+# lo spegnimento chiama "salva", l'accensione chiama "ripristina".
+# Ogni .kv viaggia col suo .ckpt (i checkpoint del server, luxifer 76f5a410c) e con riepilogo.kv (20/10).
+set -uo pipefail
+RAM=/dev/shm/agente-kv
+SSD=/data/workspace/kv-slots
+F=chat.kv
+IMPRONTA=$SSD/$F.impronta
+
+coppia() {   # $1 da, $2 a, $3 nome: $2 diventa la copia di $1 per <nome> e <nome>.ckpt
+  if [ ! -s "$1/$3" ]; then rm -f "$2/$3" "$2/$3.ckpt"; return 0; fi
+  local m; m=$(stat -c %.9Y "$1/$3")
+  # 19/11: date conservate (una data nuova di pensatoio.kv in RAM fa scattare una notturna armata) e il .ckpt di prima
+  # tolto subito, cosi' se una copia fallisce non resta accanto alla .kv nuova
+  rm -f "$2/$3.ckpt"
+  cp --preserve=timestamps "$1/$3" "$2/$3.tmp" && mv "$2/$3.tmp" "$2/$3" || { rm -f "$2/$3.tmp"; return 1; }
+  # un .ckpt piu' vecchio della sua .kv, o una .kv riscritta durante la copia: il .ckpt e' di un'altra cache
+  if [ -s "$1/$3.ckpt" ] && [ ! "$1/$3.ckpt" -ot "$1/$3" ]; then
+    cp --preserve=timestamps "$1/$3.ckpt" "$2/$3.ckpt.tmp" && mv "$2/$3.ckpt.tmp" "$2/$3.ckpt" \
+      || { rm -f "$2/$3.ckpt.tmp"; return 1; }
+    [ "$(stat -c %.9Y "$1/$3")" = "$m" ] || rm -f "$2/$3.ckpt"
+  fi
+}
+
+impronta() {   # "<session_id> <sha256 del prompt di sistema>" della sessione Matrix dell'agente
+  docker run --rm -i --entrypoint python3 -v agente-dati:/h agente - <<'PY'
+import hashlib, json, sqlite3
+c = sqlite3.connect("/h/state.db")
+key = "agent:main:matrix:group:!mainroom:localhost"
+row = c.execute("SELECT entry_json FROM gateway_routing WHERE session_key=?", (key,)).fetchone()
+sid = json.loads(row[0])["session_id"] if row else ""
+p = c.execute("SELECT system_prompt FROM sessions WHERE id=?", (sid,)).fetchone()
+print(sid, hashlib.sha256(((p and p[0]) or "").encode()).hexdigest() if p else "")
+PY
+}
+
+case "${1:-}" in
+salva)
+  [ -s "$RAM/$F" ] || { echo "agente-kv: nessuna $F in RAM, niente da salvare"; exit 0; }
+  I=$(impronta) || { echo "agente-kv: impronta non letta, non salvo"; exit 1; }
+  mkdir -p "$SSD"
+  coppia "$RAM" "$SSD" $F && coppia "$RAM" "$SSD" riepilogo.kv && echo "$I" > "$IMPRONTA" && sync \
+    || { echo "agente-kv: salvataggio fallito"; exit 1; }
+  echo "agente-kv: $F salvata su SSD ($(du -h "$SSD/$F" | cut -f1), sessione ${I%% *})" ;;
+ripristina)
+  mkdir -p "$RAM"
+  # riepilogo.kv: la copia piu' recente, senza impronta (se e' ancora buona lo decide il riflesso con riepilogo.json)
+  [ "$RAM/riepilogo.kv" -nt "$SSD/riepilogo.kv" ] || coppia "$SSD" "$RAM" riepilogo.kv \
+    || echo "agente-kv: riepilogo.kv non copiata in RAM"
+  # 19/11 (l'utente ha fatto svuotare la RAM delle cache): anche pensatoio.kv, con la stessa regola (la sceglie il riflesso)
+  [ "$RAM/pensatoio.kv" -nt "$SSD/pensatoio.kv" ] || coppia "$SSD" "$RAM" pensatoio.kv \
+    || echo "agente-kv: pensatoio.kv non copiata in RAM"
+  # la copia piu' recente: in RAM se il PC non e' stato riavviato, altrimenti su SSD
+  SRC=$SSD
+  [ -s "$RAM/$F" ] && [ "$RAM/$F" -nt "$SSD/$F" ] && SRC=$RAM
+  [ -s "$SRC/$F" ] || { echo "agente-kv: nessuna $F salvata"; exit 0; }
+  [ -s "$IMPRONTA" ] || { echo "agente-kv: $F senza impronta, non ripristino"; exit 0; }
+  I=$(impronta) || { echo "agente-kv: impronta non letta, non ripristino"; exit 0; }
+  if [ "$I" != "$(cat "$IMPRONTA")" ]; then
+    echo "agente-kv: sessione o prompt di sistema cambiati dal salvataggio, non ripristino"; exit 0; fi
+  if [ "$SRC" = "$SSD" ]; then
+    coppia "$SSD" "$RAM" $F || { echo "agente-kv: copia in RAM fallita, non ripristino"; exit 0; }
+  fi
+  [ "$RAM/$F.ckpt" -ot "$RAM/$F" ] && rm -f "$RAM/$F.ckpt"   # .ckpt rimasto da una save andata male
+  R=$(curl -sf -m 300 -X POST "http://127.0.0.1:8090/slots/0?action=restore" \
+        -H 'Content-Type: application/json' -d "{\"filename\":\"$F\"}") \
+    && echo "agente-kv: $F ripristinata nello slot ($(echo "$R" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("n_restored"), "token")'))" \
+    || echo "agente-kv: ripristino fallito" ;;
+*) echo "uso: agente-kv salva|ripristina"; exit 1 ;;
+esac

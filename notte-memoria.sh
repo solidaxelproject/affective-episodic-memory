@@ -37,7 +37,8 @@ else
 fi
 # la lista dei ricordi consegnati (18/10) la svuota dormi-esegui.sh a sessione ruotata (10/11, vale per ogni switch)
 # step d (l'utente 12/11, PIANO-MEMORY-A-B.md): B = MEMORY.md e USER.md dell'agente, base della CW del riepilogo rifatta.
-# Qui e non dopo: l'agente scrive nel memory anche dal pensatoio, nei giorni senza chat. L'esito va nel diario del riflesso; un errore non ferma la notturna
+# 4g.3 (l'utente 13/12, PIANO-MEMORY-B-SESSIONE): B = la A della sessione della chat (memoria-a-sessione.json), non il disco:
+# quello scritto dopo lo switch (anche dal pensatoio) entra allo switch dopo. L'esito va nel diario del riflesso; un errore non ferma la notturna
 echo "$(date -Iseconds) memoria B: $(curl -sf -m 10 -X POST http://127.0.0.1:8091/memoria-b || echo 'chiamata fallita')"
 
 # REGOLA DI PROGETTO (19/07 sera): il marker avanza SOLO a lavoro riuscito: se
@@ -64,6 +65,9 @@ DA=$(stat -c %Y "$MARKER" 2>/dev/null || echo 0)
 FS="/data/jspace/venv/bin/python /data/memoria-episodica-affettiva/engrammi/firma_subito.py"
 $FS recupera "$J" > /data/memoria-episodica-affettiva/tagging.log 2>&1 \
   || { echo "$(date -Iseconds) recupero FALLITO (35B spento o firma-subito fermo): marker fermo, la prossima notte rimedia"; exit 1; }
+# 1.27.0 (l'utente 13/12, D5 e D18 di engrammi/PIANO-1.27-IMMAGINI.md): la coda della firma e' vuota, gli avanzi dell'area
+# temporanea delle immagini (PNG rifatte dal riflesso, immagini degli strumenti) oltre le 24 ore si tolgono
+find /dev/shm/agente-img -maxdepth 1 -type f -mmin +1440 -delete 2>/dev/null || true
 $FS notte "$DA" >> /data/memoria-episodica-affettiva/tagging.log 2>&1 \
   || { echo "$(date -Iseconds) persistenza/omeostato FALLITI: marker fermo, la prossima notte rimedia"; exit 1; }
 touch "$MARKER"

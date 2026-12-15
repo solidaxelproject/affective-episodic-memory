@@ -37,8 +37,9 @@ CONSEGNE_MAX = 50       # conversazioni ricordate (le più recenti)
 # estraneo e passa trasparente: lo slot si sporca, i file .kv mai.
 # Misurato 19/07 su 797MB/35k token: save 185ms, restore 122ms.
 KV_FLUSSO = {"chat": "chat.kv", "pensatoio": "pensatoio.kv"}
-SOGLIA_CW = 100_000     # chat: oltre, switch di CW a fine turno (K4); pensatoio: avviso di spazio in coda (K17)
-SOGLIA_AVVISO = 90_000  # K4 (10/11): fra 90k e 100k l'avviso nella chiamata del riepilogo
+SOGLIA_CW = 100_000     # chat: oltre, switch di CW a fine turno (K4)
+AVVISO_PENSATOIO = 85_000   # pensatoio: oltre, avviso di spazio in coda (K17; 10/12: prima, CW ridotta a 100k)
+AVVISO_PENSATOIO_2 = 90_000   # pensatoio: oltre, secondo avviso (R39, l'utente 10/12 sera)
 
 
 _cw = ["chat"]          # cosa c'è nello slot adesso (al deploy corrente->chat)
@@ -52,6 +53,8 @@ _altro_in_volo = [0]    # 10/11: richieste estranee (cron, servizi di Hermes) ch
 _altro_lock = threading.Lock()   # anche per _chat_in_volo (revisione 3.5.3, punto 4: due thread)
 _salva_ultimo = [None]   # il salvataggio della chat piu' recente: il riepilogo lo aspetta (revisione 3.5.3, punto 2)
 _tok_cw = {"chat": 0, "pensatoio": 0}
-_avvisato_cw = {"chat": False, "pensatoio": False}
+_avvisato_cw = {"chat": 0, "pensatoio": 0}   # avvisi gia' dati (pensatoio: 1 = 85k, 2 = 90k)
+# D9 (l'utente 30/11, piano syncache): conto alla rovescia dei messaggi prima dello switch; si azzera alla promozione
+_conto_cw = {"inizio": None, "turni": 0, "n": None}
 _fonte_utente = [False]   # 1.24.0 (PIANO-1.24-FONTI.md): l'ultima richiesta della chat viene da un messaggio dell'utente
 _ultima_richiesta = [0.0]   # 14/11: ora dell'ultima richiesta arrivata al riflesso (quiete per la copia su disco)

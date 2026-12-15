@@ -1,0 +1,26 @@
+From 280aed04f753c38564a43faf53092f7012856b01 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 09/12] luxifer 1.27: tolto un commento superato (il batch
+ unito ora non ha chiavi)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/mtmd/mtmd.cpp | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index 8bd09b667..a7aee740c 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -2818,8 +2818,6 @@ static int32_t mtmd_encode_chunk_impl(mtmd_context * ctx, const mtmd_input_chunk
+             LOG_ERR("%s: image tokens batch is placeholder\n", __func__);
+             return 1;
+         }
+-        // ponytail: qwen3vl non unisce piu' immagini in un batch (support_batch false), quindi out_embd e' di
+-        // un'immagine sola; con un modello che le unisce, riusare e scrivere solo a batch di un chunk
+         const mtmd_image_tokens * it = chunk->tokens_image.get();
+         const char * arch = getenv("LUX_IMG_ARCHIVIO");
+         const char * tmp  = getenv("LUX_IMG_TMP");
+-- 
+2.43.0

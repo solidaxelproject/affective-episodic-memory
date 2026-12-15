@@ -32,7 +32,9 @@ def _chiedi(chiave, args):
         req = urllib.request.Request(URL, json.dumps({chiave: str(a.get("testo") or a.get("+lux") or a.get("qlux")
                                                                   or "")}).encode(),
                                      {"Content-Type": "application/json"})
-        return json.load(urllib.request.urlopen(req, timeout=45))["testo"]
+        r = json.load(urllib.request.urlopen(req, timeout=45))
+        # 1.27.0 (l'utente 12-13/12, D9): un ricordo-immagine torna come immagine (formato multimodale di Hermes)
+        return {"_multimodal": True, "content": r["parti"]} if r.get("parti") else r["testo"]
     except Exception:
         return R_GIU
 

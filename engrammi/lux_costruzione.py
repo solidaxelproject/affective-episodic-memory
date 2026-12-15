@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import numpy as np
@@ -69,7 +70,7 @@ def _inserisci(righe, eid, testi, C, tab, A, par_lista, ricordi):
     indice), archi in ordine (ricordo, posizione, a, b, primo parametro, n parametri) con la loro carica C (1.13.0),
     parametri; 1.20.0: testo, firma e i CAMPI (dict) restano in ricordi[nid]"""
     for nid, testo, firma, classe, ts, *campi in righe:
-        pezzi = T.taglia(testo)
+        pezzi = [("nodo", testo)] if B.visivo(testo) else T.taglia(testo)   # 1.27.0: l'impronta non si taglia
         f = B.carica(firma)
         nodi, legami, attesa = [], [], []
         for k, t in pezzi:
@@ -101,13 +102,14 @@ def _primo(A, nid):
     return int(r[r[:, 1].argmin(), 2])
 
 
-def _lega(A, C, par_lista, tab, legami, ricordi, tutti):
+def _lega(A, C, par_lista, tab, legami, ricordi, tutti, parametro=B.CORREGGE):
     """1.11.0: archi fra ricordi (posizione -1) dal primo engramma della correzione al primo del ricordo corretto,
-    parametri {corregge}{codice del corretto}; tutti = archi in cui cercare i primi engrammi. 1.13.0: carica zero"""
+    parametri {corregge}{codice del corretto}; tutti = archi in cui cercare i primi engrammi. 1.13.0: carica zero.
+    1.27.0: anche gli archi {visivo} (immagine, legato)"""
     for c, o in legami:
         A.append((c, -1, _primo(tutti, c), _primo(tutti, o), len(par_lista), 2))
         C.append(B.carica(None))
-        par_lista += [param_id(B.CORREGGE, tab), param_id(ricordi[o]["codice"], tab)]
+        par_lista += [param_id(parametro, tab), param_id(ricordi[o]["codice"], tab)]
 
 
 def _lega_siti(righe, A, C, par_lista, tab, eid, testi, tutti):
@@ -145,11 +147,13 @@ def costruisci():
     righe = [(n, r["testo"], r["firma"], r["classe"], r["ts"], {k: r[k] for k in B.CAMPI if k in r})
              for n, r in sorted(ricordi_p.items())]
     corr = [n for n, r in sorted(ricordi_p.items()) if r["classe"] == "correzione"]
-    Lp = RI.Lux.struttura(B.PRECEDENTE) if corr else None   # i legami delle correzioni stanno negli archi
+    Lp = RI.Lux.struttura(B.PRECEDENTE) if os.path.exists(f"{B.PRECEDENTE}/lux.npz") else None   # legami di correzioni e (1.27.0) {visivo} negli archi
     legami = [(n, Lp.corregge[n]) for n in corr if n in Lp.corregge]
     eid, testi, C, tab, A, par_lista, ricordi = {}, [], [], {}, [], [], {}
     _inserisci(righe, eid, testi, C, tab, A, par_lista, ricordi)
     _lega(A, C, par_lista, tab, legami, ricordi, np.asarray(A, np.int64))
+    _lega(A, C, par_lista, tab, [(i, o) for i, os_ in sorted(Lp.legati_di.items()) for o in sorted(os_)] if Lp else [], ricordi,
+          np.asarray(A, np.int64), B.VISIVO)   # 1.27.0
     _lega_siti(righe, A, C, par_lista, tab, eid, testi, np.asarray(A, np.int64))   # 1.24.0
     print(f"{len(righe)} ricordi -> {len(testi)} engrammi unici, {len(A)} archi, {len(tab)} parametri non preposizione", flush=True)
     V = np.zeros((len(testi), 1024), B.VTIPO)
@@ -160,7 +164,7 @@ def costruisci():
         for i, t in enumerate(testi):
             if t in vecchi:
                 V[i] = zp["V"][vecchi[t]]
-    nuovi = [i for i, t in enumerate(testi) if t not in vecchi]
+    nuovi = [i for i, t in enumerate(testi) if t not in vecchi and not B.visivo(t)]   # 1.27.0: visivi a vettore zero
     print(f"vettori: {len(testi) - len(nuovi)} ripresi da {B.PRECEDENTE}, {len(nuovi)} da calcolare", flush=True)
     if nuovi:
         V[nuovi] = B.embed([testi[i] for i in nuovi]).astype(B.VTIPO)
@@ -171,10 +175,10 @@ def costruisci():
     F = B.firme_engrammi(A, C, len(testi))
     B.salva_npz(dict(V=V, F=F, A=A, C=C, C0=C, M=np.zeros((0, 4 + len(B.EMOZIONI))), rodaggio_da=np.nan,
                      fattore=fattore, sbiadimento=sbiadimento, W=W,
-                     P=np.asarray(par_lista, np.int32), **SA.costruisci([(r[0], r[1]) for r in righe], B.embed)))
+                     P=np.asarray(par_lista, np.int32), **SA.costruisci([(r[0], r[1]) for r in righe if not B.visivo(r[1])], B.embed)))
     altri = [k for k, _ in sorted(tab.items(), key=lambda x: x[1])]
-    json.dump({"engrammi": testi, "altri_parametri": altri, "ricordi": ricordi, "formato_firma": B.FORMATO_FIRMA},
-              open(B.META, "w"), ensure_ascii=False)
+    json.dump({"engrammi": testi, "altri_parametri": altri, "ricordi": ricordi, "formato_firma": B.FORMATO_FIRMA,
+               **({"tolti": mp["tolti"]} if mp.get("tolti") else {})}, open(B.META, "w"), ensure_ascii=False)
     print(f"scritto {B.NPZ} e {B.META}")
 
 
@@ -200,12 +204,20 @@ def aggiungi_ricordo(v):
     e meta non si riusa un numero gia' negli archi). -> nid"""
     with B.lucchetto():
         ricordi = {int(k): r for k, r in json.load(open(B.META))["ricordi"].items()}
+        legati = [int(n) for n in v.get("legati") or [] if int(n) in ricordi]   # 1.27.0 (D10)
         doppio = next((n for n, r in ricordi.items() if n < B.PRIMO_CORREZIONE and r.get("testo") == v["testo"]), None)
         if doppio is not None:
+            if B.visivo(v["testo"]):   # la stessa foto rivista: archi verso la risposta nuova, mai una coppia due volte
+                gia = RI.Lux.struttura(B.DIR).legati_di.get(doppio, set())   # (revisione 13/12: crash e firma rifatta)
+                nuovi = [n for n in legati if n not in gia]
+                if nuovi:
+                    _aggiungi([], visivi=[(doppio, n) for n in nuovi])
             return doppio
-        usati = [n for n in [*ricordi, *B.carica_npz()["A"][:, 0].tolist()] if n < B.PRIMO_CORREZIONE]
+        tolti = [int(n) for n in json.load(open(B.META)).get("tolti", {})]   # l'utente 14/12 (PIANO-TOGLI-RICORDI): mai riusati
+        usati = [n for n in [*ricordi, *tolti, *B.carica_npz()["A"][:, 0].tolist()] if n < B.PRIMO_CORREZIONE]
         nid = max(usati, default=0) + 1
-        _aggiungi([(nid, v["testo"], v["firma"], v["classe"], v["ts"], {k: v.get(k) for k in B.CAMPI})])
+        _aggiungi([(nid, v["testo"], v["firma"], v["classe"], v["ts"], {k: v.get(k) for k in B.CAMPI})],
+                  visivi=[(nid, n) for n in legati])
         return nid
 
 
@@ -224,7 +236,7 @@ def correggi(codice_errato, testo, ts=None, campi=None):
         return codice(ts)
 
 
-def _aggiungi(righe, legami=()):
+def _aggiungi(righe, legami=(), visivi=()):
     """1.5.0 (12/10): ricordi nuovi nel Lux senza ricostruire (1.20.0: righe da aggiungi_ricordo e correggi, non piu'
     da memoria.db). Engrammi nuovi in coda (vettori bge-m3, firme), quelli gia' noti si condividono, archi nuovi in coda
     con la stabilita' iniziale; i rinforzi degli archi esistenti restano. Scrittura atomica: il servizio ricarica quando
@@ -242,9 +254,14 @@ def _aggiungi(righe, legami=()):
     A, C, par_lista = [], [], list(z["P"])
     _inserisci(righe, eid, testi, C, tab, A, par_lista, ricordi)
     _lega(A, C, par_lista, tab, legami, ricordi, np.concatenate([z["A"], np.asarray(A, np.int64).reshape(-1, 6)]))
+    _lega(A, C, par_lista, tab, visivi, ricordi, np.concatenate([z["A"], np.asarray(A, np.int64).reshape(-1, 6)]), B.VISIVO)
     _lega_siti(righe, A, C, par_lista, tab, eid, testi, np.concatenate([z["A"], np.asarray(A, np.int64).reshape(-1, 6)]))
     nuovi = testi[n_e:]
-    V = np.concatenate([z["V"].astype(B.VTIPO), B.embed(nuovi).astype(B.VTIPO)]) if nuovi else z["V"].astype(B.VTIPO)
+    Vn = np.zeros((len(nuovi), z["V"].shape[1]), B.VTIPO)   # 1.27.0 (D10): l'engramma visivo ha vettore zero
+    parole = [k for k, t in enumerate(nuovi) if not B.visivo(t)]
+    if parole:
+        Vn[parole] = B.embed([nuovi[k] for k in parole]).astype(B.VTIPO)
+    V = np.concatenate([z["V"].astype(B.VTIPO), Vn])
     A = np.concatenate([z["A"], np.asarray(A, np.int64).reshape(-1, 6)])
     nuove = np.asarray(C, np.float32).reshape(-1, len(B.EMOZIONI))
     if "fattore" in z:   # 1.15.0: carica alla nascita = firma x fattore dell'emozione
@@ -254,7 +271,8 @@ def _aggiungi(righe, legami=()):
         nuove = nuove * Wn[:, None]
     C = np.concatenate([z["C"], nuove])
     F = B.firme_engrammi(A, C, len(testi))   # 1.13.0: anche gli engrammi gia' noti prendono le cariche degli archi nuovi
-    sal = SA.aggiungi([(r[0], r[1]) for r in righe], B.embed, z)
+    testi_r = [(r[0], r[1]) for r in righe if not B.visivo(r[1])]   # 1.27.0 (D17): l'impronta non e' testo, salienza neutra
+    sal = SA.aggiungi(testi_r, B.embed, z) if testi_r else {k: v for k, v in z.items() if k.startswith("sal_")}
     if os.path.exists(B.STATO):   # archi nuovi: stabilita' iniziale da firma e salienza del ricordo, nati oggi (vissuto)
         s = np.load(B.STATO)
         s0r = B.s0_ricordi({r[0]: r[2] for r in righe}, SA.ranghi(sal), [r[0] for r in righe])
@@ -264,7 +282,7 @@ def _aggiungi(righe, legami=()):
             elif campi.get("fonte") == "trascinato":   # B6: firma_subito; 01/11 sera: stabilita' graduale, g
                 g = campi.get("cattura")             # dalla sovrapposizione e dalla forza del forte
                 s0r[n] *= B.TRASCINATO_S0 if g is None else g
-        s0 = np.asarray([s0r[int(r)] for r in A[n_a:, 0]], np.float64)
+        s0 = np.asarray([s0r.get(int(r), LUX.S_BASE) for r in A[n_a:, 0]], np.float64)
         oggi = np.full(len(s0), float(LUX.orologio()))
         np.savez(B.STATO + ".tmp.npz", **{**dict(s), "S": np.concatenate([s["S"], s0]), "S0": np.concatenate([s["S0"], s0]),
                                         "U": np.concatenate([s["U"], oggi])})   # 1.17.0: R_nid e R_ts restano
@@ -286,10 +304,75 @@ def _aggiungi(righe, legami=()):
         resto["W"] = np.concatenate([z["W"], Wn])
     scritto = dict(V=V, F=F, A=A, C=C, C0=C0, P=np.asarray(par_lista, np.int32), **sal, **resto)
     altri = [k for k, _ in sorted(tab.items(), key=lambda x: x[1])]
-    json.dump({"engrammi": testi, "altri_parametri": altri, "ricordi": ricordi, "formato_firma": B.FORMATO_FIRMA},
-              open(B.META + ".tmp", "w"), ensure_ascii=False)
+    json.dump({"engrammi": testi, "altri_parametri": altri, "ricordi": ricordi, "formato_firma": B.FORMATO_FIRMA,
+               **({"tolti": m["tolti"]} if m.get("tolti") else {})}, open(B.META + ".tmp", "w"), ensure_ascii=False)
     B.salva_npz(scritto)   # 1.25.0: V e sal_F solo le righe nuove, in un blocco
     if os.path.exists(B.STATO + ".tmp.npz"):
         os.replace(B.STATO + ".tmp.npz", B.STATO)
     os.replace(B.META + ".tmp", B.META)   # per ultimo: e' il segnale di ricarica del servizio
     print(f"{len(righe)} ricordi nuovi, {len(nuovi)} engrammi nuovi, {len(A) - n_a} archi nuovi")
+
+
+def togli_ricordi(nids):
+    """l'utente 14/12 (PIANO-TOGLI-RICORDI.md): toglie dal Lux ricordi interi (nati per errore). Via i loro archi (A, C, C0,
+    W e S, S0, U dello stato, con la stessa maschera), le loro righe della salienza (sal_di rinumerato), richiami,
+    archi fra ricordi e ponti che li toccano; F ricalcolata. Restano P, V, E_*, gli engrammi (gli orfani non portano
+    punti), M (riconsolida deduplica sulle consegne del diario). Nel meta: via da "ricordi", il codice in "tolti" (i nid
+    non si riusano). Rifiuta correzioni, corretti e ricordi legati ad altri. C0 e sal_F vanno dentro lux.npz (salva_npz
+    presume blocchi che crescono solo in coda): il primo salva_npz dopo li rimette in un blocco unico. Va lanciata col
+    servizio del Lux fermo (sul Lux vero rifiuta se lux-engrammi e' acceso). Copia completa in *.pre-togli-<ts>
+    (lux.npz con C0, sal_F e V dentro: rimetterla al nome lux.npz regge anche dopo il primo salva_npz)."""
+    nids = sorted({int(n) for n in nids})
+    if os.path.realpath(B.DIR) == os.path.realpath(f"/data/memoria-episodica-affettiva/engrammi/lux-{B.VERSIONE}") and \
+            subprocess.run(["systemctl", "--user", "is-active", "--quiet", "lux-engrammi"]).returncode == 0:
+        raise RuntimeError("lux-engrammi acceso: lo stato in RAM riscriverebbe archi e richiami tolti (servizio fermo)")
+    with B.lucchetto():
+        z, s, m = B.carica_npz(), dict(np.load(B.STATO)), json.load(open(B.META))
+        L = RI.Lux.struttura(B.DIR)
+        A = z["A"]
+        assert len({len(A), len(z["C"]), len(z["C0"]), len(z["W"]), len(s["S"]), len(s["S0"]), len(s["U"])}) == 1, \
+            "archi e stato di lunghezze diverse"
+        for n in nids:
+            if str(n) not in m["ricordi"]:
+                raise ValueError(f"ricordo {n} sconosciuto")
+            if m["ricordi"][str(n)].get("classe") == "correzione" or n in L.errati:
+                raise ValueError(f"ricordo {n}: correzione o corretto")
+            altri = (L.legati_di.get(n, set()) | L.immagini_di.get(n, set())) - set(nids)
+            if altri:
+                raise ValueError(f"ricordo {n} legato a {sorted(altri)}")
+        ts = time.strftime("%Y%m%d-%H%M%S")   # revisione 14/12: copia completa (C0, sal_F e V dentro): regge anche dopo
+        np.savez(f"{B.NPZ}.pre-togli-{ts}.npz", **{**z, "A": np.asarray(A, np.int32)})   # il primo salva_npz
+        shutil.copyfile(B.STATO, f"{B.STATO}.pre-togli-{ts}")
+        shutil.copyfile(B.META, f"{B.META}.pre-togli-{ts}")
+        tieni = ~np.isin(A[:, 0], nids)
+        for k in ("A", "C", "C0", "W"):
+            z[k] = z[k][tieni]
+        for k in ("S", "S0", "U"):
+            s[k] = s[k][tieni]
+        z["F"] = B.firme_engrammi(z["A"], z["C"], len(z["F"]))
+        rv = np.isin(z["sal_ids"], nids)
+        fv = rv[z["sal_di"]]
+        z["sal_di"] = (np.cumsum(~rv) - 1)[z["sal_di"][~fv]]
+        z["sal_F"] = z["sal_F"][~fv]
+        for k in ("sal_ids", "sal_dist_raw", "sal_se_raw", "sal_nf", "sal_dist", "sal_se"):
+            z[k] = z[k][~rv]
+        r = ~np.isin(s["R_nid"], nids)
+        s["R_nid"], s["R_ts"] = s["R_nid"][r], s["R_ts"][r]
+        r = ~np.isin(s["RA"], nids).any(1)
+        for k in ("RA", "RA_S", "RA_U", "RA_N", "RA_P"):
+            s[k] = s[k][r]
+        r = ~np.isin(s["PO_R"], nids).any(1)
+        for k in ("PO", "PO_R", "PO_W", "PO_ST", "PO_US"):
+            s[k] = s[k][r]
+        s["FO_OK"] = s["FO_OK"][~np.isin(s["FO_OK"], nids)]   # ricordi confermati (FO = fiducia per sito: resta)
+        tolti = m.setdefault("tolti", {})
+        for n in nids:
+            tolti[str(n)] = m["ricordi"].pop(str(n))["codice"]
+        np.savez(B.NPZ + ".tmp.npz", **{**{k: v for k, v in z.items() if k != "V"}, "A": np.asarray(z["A"], np.int32)})
+        np.savez(B.STATO + ".tmp.npz", **s)
+        json.dump(m, open(B.META + ".tmp", "w"), ensure_ascii=False)
+        os.replace(B.NPZ + ".tmp.npz", B.NPZ)
+        os.replace(B.STATO + ".tmp.npz", B.STATO)
+        os.replace(B.META + ".tmp", B.META)   # per ultimo: e' il segnale di ricarica del servizio
+    return {"tolti": nids, "archi": int((~tieni).sum()), "copia": f"*.pre-togli-{ts}"}
+

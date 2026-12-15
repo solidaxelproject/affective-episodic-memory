@@ -21,9 +21,11 @@ sys.path.insert(0, os.path.dirname(QUI))
 sys.path.append("/data/workspace/memoria")   # in coda: la cartella la scrive anche il container
 sys.path.append(os.path.join(os.path.dirname(QUI), "runtime"))   # nel repo pubblico stato.py sta in runtime/
 import ponte  # noqa: E402
+import profilo  # noqa: E402
 import stato as omeostato  # noqa: E402
 
-TRADUZIONE = os.environ.get("VIA_EMOTIVA_TRADUZIONE", f"{QUI}/via-emotiva/traduzione-l29.npz")
+# 10/12 (PIANO-AGENTE-QWEN4, fase 0): senza la variabile (prove) traduzione, strato e stato dal profilo del modello in servizio
+TRADUZIONE = os.environ.get("VIA_EMOTIVA_TRADUZIONE")
 STATO = os.environ.get("VIA_EMOTIVA_STATO", "/data/workspace/memoria/via-emotiva-stato.json")
 DIARIO = os.environ.get("VIA_EMOTIVA_DIARIO", "/data/workspace/memoria/diario-via-emotiva.jsonl")
 IMPRONTA = 0.12      # l'utente 11/11 18:35
@@ -43,9 +45,14 @@ def _un(v):
     return v / (np.linalg.norm(v) + 1e-9)
 
 
+def percorso():
+    """la traduzione in uso: la variabile (prove) o quella del modello in servizio"""
+    return TRADUZIONE or profilo.attivo(ponte.URL)["traduzione"]
+
+
 def traduzione():
     if not _tr:
-        z = np.load(TRADUZIONE)
+        z = np.load(percorso())
         _tr.update({k: z[k] for k in z.files})
         _tr["assi"] = [str(a) for a in _tr["assi"]]
     return _tr
@@ -60,8 +67,17 @@ def negativita(u):
 def leggi(testo):
     """(z sui 44 assi, token letti): lo stato medio di L29 del testo intero (fino a TESTO_MAX) tradotto"""
     t = traduzione()
-    r = ponte._post("/lux-read", {"content": testo[:TESTO_MAX], "layer": ponte.LAYER_SONDA}, timeout=TIMEOUT)
-    return np.asarray(r["mean"], np.float64) @ t["M"] + t["b"], int(r.get("n_tokens", 0))
+    corpo = {"content": testo[:TESTO_MAX], "layer": ponte.LAYER_SONDA}
+    if not TRADUZIONE:
+        p = profilo.attivo(ponte.URL)
+        corpo["layer"] = p["via_strato"]
+        if p["stato"]:
+            corpo["stato"] = p["stato"]
+    r = ponte._post("/lux-read", corpo, timeout=TIMEOUT)
+    h = np.asarray(r["mean"], np.float64)
+    if len(h) != len(t["M"]):   # mai una lettura di un'altra larghezza tradotta in silenzio
+        raise ValueError(f"/lux-read da' {len(h)} valori, la traduzione ne vuole {len(t['M'])}")
+    return h @ t["M"] + t["b"], int(r.get("n_tokens", 0))
 
 
 def _stato_rip():
@@ -156,13 +172,17 @@ def _scegli(X, T, lams=tuple(10.0 ** k for k in range(1, 6))):
     return lams[int(np.argmax(punti))]
 
 
-def addestra(uscita=TRADUZIONE):
-    d = np.load(f"{QUI}/misura-t1a-stati.npz")
+def addestra(uscita=TRADUZIONE or f"{QUI}/via-emotiva/traduzione-l29.npz", stati=f"{QUI}/misura-t1a-stati.npz",
+             strato=29, lente=None, salva=True):
+    """10/12 (PIANO-AGENTE-QWEN4, C2): stati, strato e lente (npy [2048 x larghezza]) di un altro modello; salva=False =
+    solo l'accordo a 5 parti (scelta dello strato, D4). Senza argomenti: come prima (Occamy, L29)"""
+    d = np.load(stati)
+    primo = 15   # gli stati partono da L15
     emo = [e["en"] for e in json.load(open(os.path.join(os.path.dirname(QUI), "emozioni.json")))]
     CA = d["CA"]
     assi = [i for i in range(51) if CA[:, i].std() > 0]
-    J = np.load(ponte.LENTE_NPY).astype(np.float64)
-    G = d["H"][:, 29 - 15].astype(np.float64)   # il "mean" grezzo di /lux-read su L29, la strada della produzione
+    J = np.load(lente or ponte.LENTE_NPY).astype(np.float64)
+    G = d["H"][:, strato - primo].astype(np.float64)   # il "mean" grezzo di /lux-read, la strada della produzione
     X, Y = G @ J.T, CA[:, assi].astype(np.float64)
     mu_y, sd_y = Y.mean(0), Y.std(0) + 1e-9
     # controllo: accordo a 5 parti con le stesse parti di T1a (deve tornare circa 0.68)
@@ -173,6 +193,8 @@ def addestra(uscita=TRADUZIONE):
         mx, sx, my, Wd = _ridge(X[tr], Y[tr], _scegli(X[tr], Y[tr]))
         P[te] = ((X[te] - mx) / sx) @ Wd + my
     accordo = _corr(P, Y)
+    if not salva:
+        return accordo
     lam = _scegli(X, Y)
     mx, sx, my, Wd = _ridge(X, Y, lam)
     # z = ((G J^T - mx) / sx Wd + my - mu_y) / sd_y = G M + b
@@ -255,3 +277,8 @@ def taratura(nid, Zp, nomi, calma, pos, neg, theta=0.35, impronta_consegna=0.25)
 if __name__ == "__main__":
     if sys.argv[1:] == ["addestra"]:
         addestra()
+    elif sys.argv[1:2] == ["addestra"]:   # 10/12: addestra STATI STRATO LENTE.npy USCITA
+        addestra(sys.argv[5], sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    elif sys.argv[1:2] == ["misura"]:     # 10/12 (D4): misura STATI LENTE-{}.npy STRATO... -> accordo per strato
+        for s in sys.argv[4:]:
+            print(s, round(addestra(None, sys.argv[2], int(s), sys.argv[3].format(s), salva=False), 3), flush=True)

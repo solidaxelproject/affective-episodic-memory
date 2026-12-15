@@ -15,6 +15,7 @@ diario = []
 C._diario = diario.append
 T = Path(tempfile.mkdtemp())
 RP.FISSA, RP.MEMORIA_B, RP.MASTER = T / "fissa.json", T / "memoria-b.json", T / "master.json"
+RP.MEMORIA_A = T / "memoria-a-sessione.json"   # 4g.3: mai il file vero
 RP.RIEPILOGO, RP.RIEPILOGO_LOG, RP.RIEPILOGO_PROMUOVI = T / "riepilogo.json", T / "log.md", T / "promuovi"
 CA.KV_RAM = T / "kv"
 CA.KV_RAM.mkdir()
@@ -70,6 +71,13 @@ assert RP._aggiornate(blocchi(["v1 hardware", "v3 notturna alle 3:00", "v4 metad
 assert RP._aggiornate(blocchi(["v4 metadati", "v1 hardware", "v2 ricerca", "v3 notturna a mezzanotte"], U0), B) == (
     ""), "spostata senza cambiare: niente blocco"
 assert RP._aggiornate(B, F + B + "\n\n") == "", "la parte fissa nella base non conta"
+# 4g.4 (l'utente 14/12, PIANO-VOCI-SPOSTATE): voce spostata da USER a MEMORY col testo identico = solo spostata
+assert RP._aggiornate(blocchi(M0 + ["u2 orari 8-14"], ["u1 l'utente"]), B) == "", "spostata di blocco: niente blocco"
+assert RP._aggiornate(blocchi(cambiata + ["u2 orari 8-14"], ["u1 l'utente"]), B) == (
+    "informazioni aggiornate\nMEMORY, voce 3\nv3 notturna alle 3:00\n\n"), "spostata di blocco + una cambiata"
+assert RP._aggiornate(blocchi(M0 + ["u2 orari 9-15"], ["u1 l'utente"]), B) == (
+    "informazioni aggiornate\nMEMORY, voce 5\nu2 orari 9-15\navviso! informazioni obsolete:\nu2 orari 8-14\n\n"), \
+    "spostata di blocco e cambiata: come prima"
 
 
 def richiesta(sistema):
@@ -85,6 +93,7 @@ BLOCCO = RP.INTESTAZIONE_RIEPILOGO + "\nr1\n\n"
 assert d["messages"][0]["content"] == F + B + "\n\n" + BLOCCO + CODA, d["messages"][0]["content"]
 assert h["system"] == hermes(M0, U0) and h["tools"] == ["memory"]
 assert RP._b_carica() == B and RP._fissa_carica()["chat"] == F + B + "\n\n"
+assert RP._b_carica(RP.MEMORIA_A) == B, "4g.3: la A della sessione della chat salvata"
 # l'agente cambia la voce 3 durante la sessione: Hermes tiene la copia congelata, il system non cambia
 d2 = richiesta(hermes(M0, U0))
 RP._metti_fissa(d2, ["r1"])
@@ -117,13 +126,13 @@ def chiedi(path, x):
         msgs = x["messages"]
         return {"prompt": "<|im_start|>system\nTOOLS\n" + msgs[0]["content"] + "<|im_end|>\n<|im_start|>user\n"
                 + msgs[-1]["content"] + "<|im_end|>\n<|im_start|>assistant\n<think>\n"}
-    if x.get("n_predict") == 220:
-        return {"content": "<tool_call>\n<function=write_file>\n<parameter=path>\n/workspace/memoria/logRiepilogo.md\n"
-                           "</parameter>\n<parameter=content>\nriga nuova\n</parameter>\n</function>\n</tool_call>"}
+    if path == "/tokenize":
+        return {"tokens": x["content"].split()}
     return {"content": ""}
 
 
 C._chiedi = chiedi
+RP._sintesi = lambda utente, agente, dopo: ("riga nuova", "q273")   # fase E: la sintesi nello slot 1 la prova test_sintesi.py
 CA._slot = lambda az, nome: passi.append((az, nome)) or True
 S._cw[0] = "chat"
 S._tok_cw["chat"] = 10_000
@@ -131,7 +140,7 @@ RP._riepilogo_salva({"blocco": ["r1"], "nuovi": []})
 RP._fissa_salva({"chat": F + B + "\n\n", "riepilogo": None, "elenco": None})
 inoltrato = richiesta(F + B + "\n\n" + BLOCCO + CODA)
 assert RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!",
-                    hermes={"system": F + A1 + "\n\n" + CODA, "tools": ["memory"]}) == (False, "ok"), diario[-3:]
+                    hermes={"system": F + A1 + "\n\n" + CODA, "tools": ["memory"]}) == "ok", diario[-3:]
 tpl = [x for p, x in chiesti if p == "/apply-template"][-1]
 assert tpl["messages"][0]["content"] == F + B + "\n\n" + RP.INTESTAZIONE_RIEPILOGO + "\nriga nuova\n\n" + CODA, tpl
 comp = [x for p, x in chiesti if p == "/completion" and x.get("n_predict") == 1]
@@ -141,7 +150,7 @@ assert RP._fissa_carica()["riepilogo"] == F + B + "\n\n"
 assert json.loads(RP.MASTER.read_text()) == {"fissa": F, "coda": CODA, "tools": inoltrato["tools"]}
 # senza il system originale di Hermes il riepilogo salta (quello inoltrato ha B e le informazioni al posto di A)
 n = len(diario)
-assert RP._riassumi(json.dumps(inoltrato).encode(), "ciao")[1] == "fallito"
+assert RP._riassumi(json.dumps(inoltrato).encode(), "ciao") == "fallito"
 assert any("Hermes" in str(v) for v in diario[n:])
 
 # promozione: la chat nuova prende la base di riepilogo.kv (con B vecchio), le informazioni contro quella
@@ -159,17 +168,20 @@ def run(cmd, **k):
     corse.append(cmd[:3])
     if cmd[:2] == ["docker", "exec"] and fermo[0]:
         raise subprocess.CalledProcessError(1, cmd)
-    return subprocess.CompletedProcess(cmd, 0, "log di avvio\n" + json.dumps(A2) + "\n", "")
+    return subprocess.CompletedProcess(cmd, 0, "log di avvio\n" + json.dumps(DISCO[0]) + "\n", "")
 
 
 fermo = [False]
+DISCO = [blocchi(cambiata + ["v5", "v6 scritta dopo lo switch"], U0)]   # 4g.3: il disco e' piu' avanti della sessione
 RP.subprocess.run = run
+RP._a_salva(A2)   # la A della sessione della chat di oggi
 passi.clear(); chiesti.clear()
 for x in CA.KV_RAM.glob("riepilogo-base*"):
     x.unlink()
 S._cw[0] = "chat"
 assert RP.rifai_master() == "B aggiornato, base rifatta"
-assert RP._b_carica() == A2
+assert RP._b_carica() == A2, "4g.3: B = la A della sessione, non il disco"
+assert not any(c[:2] == ["docker", "exec"] for c in corse), "4g.3: la notturna non legge piu' il disco"
 assert passi[0] == ("save", "chat.kv") and ("save", "riepilogo-base.kv") in passi and S._cw[0] == "altro", passi
 comp = [x for p, x in chiesti if p == "/completion"]
 assert comp == [{"prompt": "<|im_start|>system\nTOOLS\n" + F + A2 + "\n\n", "n_predict": 1, "cache_prompt": True,
@@ -182,7 +194,14 @@ S._cw[0] = "chat"
 RP._riassumi(json.dumps(richiesta(F + B + "\n\n" + BLOCCO + CODA)).encode(), "ciao l'utente!",
              hermes={"system": F + A2 + "\n\n" + CODA, "tools": ["memory"]})
 assert ("restore", "riepilogo-base.kv") in passi and ("save", "riepilogo-base.kv") not in passi, passi
+# 4g.3: senza copia della sessione B resta com'e' e la base non si rifa'
+RP.MEMORIA_A.unlink()
+RP._a_vista[0] = None
+passi.clear()
+assert RP.rifai_master() == "B invariato: nessuna copia della sessione della chat"
+assert RP._b_carica() == A2 and not passi, passi
 # container fermo: ripiego sul volume
+DISCO[0] = A2
 fermo[0] = True
 corse.clear()
 assert RP._b_da_hermes() == A2 and corse[-1] == ["docker", "run", "--rm"], corse

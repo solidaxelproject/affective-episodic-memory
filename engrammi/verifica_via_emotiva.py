@@ -121,7 +121,7 @@ def main():
                                 for f in {r["flusso"] for r, _ in casi}}}
     if "--ricordi-nuovi" in sys.argv:
         L = LE.Lux()
-        nato = os.path.getmtime(VE.TRADUZIONE)
+        nato = os.path.getmtime(VE.percorso())
         testi = {}
         for n, m in json.load(open(LE.META))["ricordi"].items():   # 1.20.0: dal meta del Lux (prima memoria.db)
             if m["classe"] != "correzione" and float(m["ts"]) > nato and (m.get("testo") or "").strip():

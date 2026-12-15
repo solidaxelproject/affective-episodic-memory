@@ -9,6 +9,7 @@ import urllib.request
 from pathlib import Path
 import riflesso_stato as S
 import riflesso_comune as C
+import riflesso_immagini as IM
 
 
 # --- specchio del KV (17/07, richiesta di progetto): l'istante sospeso dell'agente.
@@ -38,10 +39,10 @@ STANZA = "!mainroom:example.local"
 TOKFILE = Path.home() / ".config/motore/.matrix-token"
 
 
-def _slot(azione, nomefile):
+def _slot(azione, nomefile, slot=0):   # slot 1 = sintesi (l'utente 30/11, piano syncache)
     up = http.client.HTTPConnection(*S.UPSTREAM, timeout=120)
     try:
-        up.request("POST", f"/slots/0?action={azione}",
+        up.request("POST", f"/slots/{slot}?action={azione}",
                    body=json.dumps({"filename": nomefile}),
                    headers={"Content-Type": "application/json"})
         r = up.getresponse(); r.read()
@@ -50,12 +51,41 @@ def _slot(azione, nomefile):
         up.close()
 
 
+_pid_server = [None]   # PID del server dell'agente visto all'ultimo controllo
+
+
+def _pid_upstream():
+    """PID di chi ascolta sulla porta del server dell'agente, None se nessuno (o ss non risponde)"""
+    try:
+        r = subprocess.run(["ss", "-ltnpH", f"sport = :{S.UPSTREAM[1]}"], capture_output=True, text=True, timeout=5)
+    except Exception:
+        return None
+    i = r.stdout.find("pid=")
+    return r.stdout[i + 4:].split(",")[0] if i >= 0 else None
+
+
+def _controlla_server():
+    """12/12: server dell'agente ripartito (crash, riavvio) = slot vuoto, ma S._cw dice ancora il flusso di prima: la
+    chat non ricaricava chat.kv (prefill di tutta la CW) e un estraneo avrebbe salvato lo slot vuoto sopra la sua cache.
+    PID nuovo sulla porta -> slot "altro": il prossimo _scambia ricarica dal disco. Solo dentro _cw_lock."""
+    pid = _pid_upstream()
+    if not pid:
+        return False
+    prima, _pid_server[0] = _pid_server[0], pid
+    if prima is None or pid == prima or S._cw[0] not in S.KV_FLUSSO:
+        return False
+    C._diario({"cw": f"server dell'agente ripartito (PID {prima} -> {pid}): slot vuoto, {S._cw[0]} si ricarica dal disco"})
+    _cambia_cw("altro")
+    return True
+
+
 def _flusso(body):
     """'chat' | 'pensatoio' | 'altro', dal primo messaggio user della richiesta."""
     try:
         msgs = json.loads(body).get("messages", [])
         primo = next((m.get("content", "") for m in msgs
-                      if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
+                      if m.get("role") == "user" and isinstance(m.get("content"), (str, list))), "")
+        primo = primo if isinstance(primo, str) else IM.testo(primo)   # 1.27.0: una sessione che comincia con una foto
     except Exception:
         return "altro"
     if primo.startswith("[IMPORTANT:"):
@@ -171,8 +201,8 @@ def _salva_kv():
             up.request("GET", "/slots")
             s = json.loads(up.getresponse().read()); up.close()
             S._tok_cw[fl] = int(s[0].get("n_prompt_tokens", 0))
-            if S._tok_cw[fl] <= S.SOGLIA_CW:
-                S._avvisato_cw[fl] = False    # riarmo dopo dormita/riciclo
+            if S._tok_cw[fl] <= (S.AVVISO_PENSATOIO if fl == "pensatoio" else S.SOGLIA_CW):
+                S._avvisato_cw[fl] = 0    # riarmo dopo dormita/riciclo
         except Exception:
             pass
         _kv_conta[0] += 1

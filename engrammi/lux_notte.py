@@ -221,7 +221,7 @@ def riaccendi():
         return {"messaggi": 0, "engrammi": 0}
     fino = float(z["riacceso_fino"])
     voci = sorted((v for v in reg.values() if isinstance(v.get("ts"), (int, float)) and v["ts"] > fino
-                   and str(v.get("testo") or "").strip()), key=lambda v: v["ts"])
+                   and str(v.get("testo") or "").strip() and not B.visivo(v.get("testo"))), key=lambda v: v["ts"])
     if not voci:
         return {"messaggi": 0, "engrammi": 0}
     L = RI.Lux.struttura(B.DIR)
@@ -271,6 +271,7 @@ def sbiadisci(oggi=None):
         u = B._umore()
         freno = f[:, None] * np.where(neg, 1 - B.FRENO["umore"] * u, 1.0)[None, :]
         C = (z["C"] * (1 - rod * z["sbiadimento"][None, :] * freno)).astype(np.float32)
+        C[L.eterni] = z["C"][L.eterni]   # 1.27.0 (D17): l'immagine non sbiadisce
         z.update(C=C, F=B.firme_engrammi(z["A"], C, len(z["V"])), sbiadito_fino=np.float64(oggi))
         B.salva_npz(z)
         os.utime(B.META)

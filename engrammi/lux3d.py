@@ -8,6 +8,7 @@ ponytail: server della libreria standard, solo 127.0.0.1 (dentro ci sono i ricor
 pagina della notturna (:8095/lux3d/, pulsante Lux in 3D). Unit: lux3d.service"""
 import gzip
 import json
+from pathlib import Path
 import os
 import re
 import urllib.parse
@@ -17,7 +18,9 @@ import numpy as np
 
 import lux_engrammi as X
 
-PORTA = 8131
+PORTA = int(os.environ.get("LUX3D_PORTA", 8131))   # 1.27.0: altra porta per le prove su una copia (LUX_DIR)
+ARCHIVIO = Path(os.environ.get("LUX_IMG_ARCHIVIO", "/data/memoria-episodica-affettiva/engrammi/lux-immagini"))   # 1.27.0 (D6)
+IMPRONTA = re.compile(r"[0-9a-f]{64}")
 L = X.Lux()
 _firma = [None]
 IT = {e["en"]: e["it"] for e in json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "emozioni.json")))}   # 09/11: nella pagina il nome italiano
@@ -30,6 +33,10 @@ def dati():
     _, _, Vt = np.linalg.svd(V[::7], full_matrices=False)   # ponytail: PCA su un campione, basta per 3 assi
     P = V @ Vt[:3].T
     P = P / P.std(0) * 120
+    for n in L.ricordi_img:   # 1.27.0 (D7): l'engramma visivo ha vettore zero, starebbe al centro: va accanto ai legati
+        k = [X._primo(L.A, x) for x in L.legati_di.get(n, ())]
+        if k:
+            P[L.visivi[L.ricordi[n]["testo"][len(X.MARCA):]]] = P[k].mean(0)
     emo = [X.EMOZIONI[int(np.argmax(f))] if f.any() else "" for f in L.F]
     ricordi_di = {}
     for a, b, r in L.A[:, [2, 3, 0]]:
@@ -49,6 +56,15 @@ def mostra_par(pid):
     t = X.param_testo(pid, L.altri)
     p = X.T.parametro(t)
     return f"{p[0]}{p[1] or ''}" if p else t
+
+
+def foto(n):
+    """1.27.0 (D7): il ricordo-immagine e' la sua foto ("immagine"); un ricordo legato porta le sue foto ("immagini")"""
+    if n in L.ricordi_img:
+        return {"immagine": L.ricordi[n]["testo"][len(X.MARCA):]}
+    if n in L.immagini_di:
+        return {"immagini": [L.ricordi[i]["testo"][len(X.MARCA):] for i in sorted(L.immagini_di[n])]}
+    return {}
 
 
 def cerca(q, quanti=20):
@@ -92,14 +108,23 @@ class H(BaseHTTPRequestHandler):
             corpo, tipo = DATI, "application/json"
         elif u.path == "/dati.json.gz":   # niente Content-Encoding: il proxy della notturna non lo inoltrerebbe
             corpo, tipo = DATI_GZ, "application/octet-stream"
+        elif u.path in ("/lib/three.module.js", "/lib/TrackballControls.js"):   # 09/12 (l'utente: dal cell non si caricava): three in locale
+            corpo, tipo = (Path(__file__).parent / "lux3d-lib" / u.path[5:]).read_bytes(), "text/javascript; charset=utf-8"
         elif u.path == "/richiama":   # come il richiamo vero: frase -> i 3 ricordi vincenti, ricomposti
             q = urllib.parse.parse_qs(u.query).get("q", [""])[0]
-            r = [{"id": n, "punti": round(float(p), 3), "testo": L.ricomponi(n)} for n, p in L.richiama(q, 3, 0)] if q.strip() else []   # la pagina esplora: mostra anche sotto soglia
+            r = [{"id": n, "punti": round(float(p), 3), "testo": L.ricomponi(n), **foto(n)} for n, p in L.richiama(q, 3, 0)] if q.strip() else []   # la pagina esplora: mostra anche sotto soglia
             corpo, tipo = json.dumps(r, ensure_ascii=False).encode(), "application/json"
         elif u.path == "/ricordo":
             n = int(urllib.parse.parse_qs(u.query).get("id", ["0"])[0])
-            r = {"id": n, "testo": L.ricomponi(n)} if n in L.ricordi else {}
+            r = {"id": n, "testo": L.ricomponi(n), **foto(n)} if n in L.ricordi else {}
             corpo, tipo = json.dumps(r, ensure_ascii=False).encode(), "application/json"
+        elif u.path == "/immagine":   # 1.27.0 (D7): la foto dall'archivio, solo per impronta valida
+            px = urllib.parse.parse_qs(u.query).get("px", [""])[0]
+            f = ARCHIVIO / f"{px}.webp"
+            if not IMPRONTA.fullmatch(px) or not f.exists():
+                self.send_error(404)
+                return
+            corpo, tipo = f.read_bytes(), "image/webp"
         elif u.path == "/cerca":
             q = urllib.parse.parse_qs(u.query).get("q", [""])[0]
             corpo, tipo = json.dumps(cerca(q)).encode(), "application/json"

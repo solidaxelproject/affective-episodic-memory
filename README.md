@@ -172,6 +172,8 @@ The resulting structures act as:
 2. cortex,
 3. limbic system.
 
+The agent's working memory lives in the server's KV caches: chat, thinking space, summary and synthesis each have their own context window, and they take turns on a single GPU without redoing the prefill. How it works, file by file, and how to adapt it to your own setup: [KV cache management](KV-CACHE.md).
+
 ## Components
 
 **The memory system** (repo root)

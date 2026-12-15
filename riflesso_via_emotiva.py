@@ -3,6 +3,7 @@ import threading
 import via_emotiva as VE
 import riflesso_stato as S
 import riflesso_comune as C
+import riflesso_immagini as IM
 import riflesso_fonte as FO
 import riflesso_metadati as MD
 
@@ -27,6 +28,7 @@ def _da_leggere(msgs, i, flusso):
     if any(m.get("role") == "user" for m in msgs[i + 1:]):
         return None
     c = msgs[i]["content"]
+    c = c if isinstance(c, str) else IM.testo(c)   # 1.27.0: le stringhe come prima, le parti (immagini) col loro testo
     if msgs[i].get("role") == "tool":
         return FO._leggibile(c), "strumento"
     if flusso == "pensatoio":

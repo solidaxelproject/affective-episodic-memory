@@ -1,0 +1,12 @@
+{
+  "nome": "occamy",
+  "lettore": "/data/gguf/occamy-1.0/occamy-1.0-Q8_0.gguf",
+  "larghezza": 2048,
+  "stato": null,
+  "via_strato": 29,
+  "traduzione": "engrammi/via-emotiva/traduzione-l29.npz",
+  "stats_firma": "/data/memoria-episodica-affettiva/stats-firma-se.pt",
+  "steering_out": "/data/jspace/out-occamy",
+  "dosi": "engrammi/DOSI-EMOZIONI.md",
+  "diadi_griglia": true
+}

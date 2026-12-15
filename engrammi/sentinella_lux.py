@@ -10,8 +10,14 @@ import sys
 
 import meta_lux  # noqa: E402
 
+# Schemi fase 4 (l'utente 14/12, S13): registro dei turni veri in schemi/turni/ (PIANO-SCHEMI-FASE4.md); lavora a livello di modulo: un turno solo
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import traccia  # noqa: E402
+traccia.accendi("sentinella-lux", script=True)
+
 VERSIONE, META = meta_lux.versione(), meta_lux.percorso()
 GIORNATA = os.environ.get("GIORNATA_FIRMA", "/data/workspace/memoria/giornata-firma.jsonl")
+ARCHIVIO = os.environ.get("LUX_IMG_ARCHIVIO", "/data/memoria-episodica-affettiva/engrammi/lux-immagini")   # 1.27.0
 
 
 def voci(p):
@@ -27,15 +33,21 @@ def voci(p):
             yield v
 
 
-ricordi = {int(k): r for k, r in json.load(open(META))["ricordi"].items()}
-attesi = {int(v["nid"]) for v in voci(GIORNATA) if v.get("esito") in ("nodo", "trascinato") and v.get("nid") is not None}
-fuori = sorted(attesi - set(ricordi))
+_meta = json.load(open(META))
+ricordi = {int(k): r for k, r in _meta["ricordi"].items()}
+tolti = {int(k) for k in _meta.get("tolti", {})}   # l'utente 14/12 (PIANO-TOGLI-RICORDI): fuori apposta
+attesi = {int(v["nid"]) for v in voci(GIORNATA) if v.get("esito") in ("nodo", "trascinato", "immagine") and v.get("nid") is not None}
+fuori = sorted(attesi - set(ricordi) - tolti)
 vuoti = sorted(n for n, r in ricordi.items()
                if r["classe"] != "correzione" and not ((r.get("testo") or "").strip() and r.get("firma")))
-if fuori or vuoti:
+senza = sorted(n for n, r in ricordi.items() if str(r.get("testo") or "").startswith("\x1eimg:")   # 1.27.0
+               and not os.path.exists(f"{ARCHIVIO}/{r['testo'][5:]}.webp"))
+if fuori or vuoti or senza:
     if fuori:
         print(f"CRITICO: {len(fuori)} ricordi fuori dal Lux {VERSIONE}: {fuori[:20]}")
     if vuoti:
         print(f"CRITICO: {len(vuoti)} ricordi del Lux {VERSIONE} senza testo o firma: {vuoti[:20]}")
+    if senza:
+        print(f"CRITICO: {len(senza)} ricordi-immagine del Lux {VERSIONE} senza immagine nell'archivio: {senza[:20]}")
     sys.exit(1)
 print(f"sentinella: tutti i ricordi nel Lux {VERSIONE} ({len(ricordi)})")

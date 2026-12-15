@@ -13,6 +13,7 @@ import steering
 import via_emotiva as VE
 import riflesso_stato as S
 import riflesso_comune as C
+import riflesso_immagini as IM
 import riflesso_firma as FI
 import riflesso_fonte as FO
 import riflesso_vettore as VT
@@ -20,7 +21,7 @@ import riflesso_metadati as MD
 import riflesso_via_emotiva as RVE
 
 
-_ultima_lettura = [""]  # 25/07: il freno vero, l'impronta del testo già affiorato
+_ultima_lettura = {}  # 25/07: il freno vero, l'impronta del testo già affiorato; 4g.2 (13/12): una per flusso
 
 # ---- MEMORIA INVOLONTARIA (l'utente 11/10, piano del refactoring Lux + richiamo):
 # il Lux degli engrammi sceglie fino a 4 ricordi per messaggio, tutti con la stessa dominante (fase 2 step b, l'utente
@@ -80,7 +81,7 @@ def _turni_tool(voce):
     return [{"role": "assistant", "content": "",
              "tool_calls": [{"id": cid, "type": "function",
                              "function": {"name": FO.NOME_CONSEGNA, "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": cid, "content": voce["risposta"]}]
+            {"role": "tool", "tool_call_id": cid, "content": IM.parti(voce["risposta"])}]   # 1.27.0: D9
 
 
 def _rimetti(msgs, voci):
@@ -92,7 +93,8 @@ def _rimetti(msgs, voci):
     ore = MD._ore_vecchie(C._conversazione(msgs))
 
     def combacia(c, v):
-        if not isinstance(c, str):
+        c = c if isinstance(c, str) else IM.testo(c)   # 1.27.0: le stringhe come prima, le parti (immagini) col loro testo
+        if not c:
             return False
         imp = C._impronta(c)
         return v["dopo"] == imp or (imp in ore and v["dopo"] == C._impronta(f"{ore[imp]} {c}"))
@@ -122,7 +124,7 @@ def _sam_accesa(dove=S.UPSTREAM):
         up.close()
 
 
-def _lux_consegna(testo, esclusi, emozione=None, coda=None, numero=None):
+def _lux_consegna(testo, esclusi, emozione=None, coda=None, numero=None, immagini=()):
     """{codici, risposta} oppure {} = nessun ricordo (1.19.0: con l'emozione anche "traccia"; 1.21.0: con la coda
     anche "coda", la coda nuova). Mai bloccare la parola dell'agente."""
     corpo = {"testo": testo, "esclusi": esclusi, "quanti": 4}   # fase 2 step b: fino a 4, stessa dominante (la regola e' nel Lux)
@@ -132,6 +134,8 @@ def _lux_consegna(testo, esclusi, emozione=None, coda=None, numero=None):
         corpo["emozione"] = emozione
     if coda is not None:
         corpo["coda"] = coda
+    if immagini:
+        corpo["immagini"] = list(immagini)   # 1.27.0 (D16)
     try:
         req = urllib.request.Request(LUX, json.dumps(corpo).encode(), {"Content-Type": "application/json"})
         return json.load(urllib.request.urlopen(req, timeout=30))
@@ -298,6 +302,11 @@ def memoria(body, flusso=None, righe=None, fuori=None):
     # 25/07, l'utente: la familiarità deve arrivare su ciò che l'agente LEGGE, non
     # solo su ciò che le viene detto (pagine, file, output dei tool).
     i, fonte = FO._fonte_indice(msgs)
+    foto = IM.impronte(msgs[i].get("content")) if fonte else []   # 1.27.0 (D16): la stessa foto richiama il suo ricordo
+    h = C._HANDLE.match(fonte.strip()) if fonte else None
+    solo_foto = bool(h and not h.group(2).strip())
+    if solo_foto and not foto:   # 1.27.0: un messaggio senza testo e senza foto leggibili non interroga il Lux
+        fonte = ""
     if fonte and msgs[i].get("role") != "user":   # 15/11: una consegna sola dopo ogni suo messaggio, mai sui risultati dei tool
         fonte = ""
     if fonte and _dentro_alux_qlux(msgs):   # D2 (15/11): pausa durante alux e qlux
@@ -305,11 +314,11 @@ def memoria(body, flusso=None, righe=None, fuori=None):
     # 25/07, l'utente: il freno è la lettura. Sullo STESSO testo non riaffiora
     # (Hermes rimanda la stessa fonte a ogni giro di tool): un ricordo per messaggio.
     if fonte:
-        impronta = hash(fonte)
-        if impronta == _ultima_lettura[0]:
+        impronta = hash((fonte, tuple(foto)))
+        if impronta == _ultima_lettura.get(flusso):
             fonte = ""
         else:
-            _ultima_lettura[0] = impronta
+            _ultima_lettura[flusso] = impronta
     nuova = None
     visti = {c for v in voci for c in _codici(v)} | FO._codici_nei_messaggi(msgs)   # qlux compresi (09/11)
     if flusso == "chat":
@@ -317,8 +326,9 @@ def memoria(body, flusso=None, righe=None, fuori=None):
             _esclusi_chat[0] = {c for v in voci if not v.get("tratti") for c in _codici(v)} | FO._codici_nei_messaggi(msgs)
     if fonte:
         emozione, voce = RVE._via_emotiva(msgs, i, flusso)
-        r = _lux_consegna(FO.query_riflesso(fonte), sorted(visti), emozione,
-                          None if coda is None else [c for c, _ in coda], numero=len(voci) + 1)
+        r = _lux_consegna("" if solo_foto else FO.query_riflesso(fonte), sorted(visti), emozione,
+                          None if coda is None else [c for c, _ in coda], numero=len(voci) + 1,
+                          **({"immagini": foto} if foto else {}))
         if coda is not None and isinstance(r.get("coda"), list):   # chi c'era tiene l'ora del suo recupero
             prima = dict(map(tuple, coda))
             coda = [[c, prima.get(c, adesso)] for c in r["coda"]]
@@ -333,7 +343,7 @@ def memoria(body, flusso=None, righe=None, fuori=None):
             except Exception as e:
                 C._diario({"via emotiva": f"diario non scritto: {e}"})
         if r.get("codici"):
-            nuova = {"dopo": C._impronta(msgs[i]["content"]), "indice": i,
+            nuova = {"dopo": C._impronta(c if isinstance(c := msgs[i]["content"], str) else IM.testo(c)), "indice": i,
                      "codici": r["codici"], "risposta": r["risposta"], "tratti": True}
             voci = voci + [nuova]
             with _consegne_lock:
@@ -351,6 +361,7 @@ def memoria(body, flusso=None, righe=None, fuori=None):
         # (catena di correzioni o ricordi della stessa dominante) quello a dose piu' alta (09/11: il massimo, niente media)
         if C.vettori_attivi() and not os.environ.get("RIFLESSO_COLLAUDO"):
             try:
+                VT._usa_profilo()
                 dosi = [x for c, _, emo, fat in ricordi if emo for x in [VT._dose(emo, VT._forza(c, emo), fat)] if x]
                 if dosi:
                     emo, dose, _ = max(dosi, key=lambda x: x[2])   # dosi assolute e posizioni: si confronta f

@@ -18,6 +18,9 @@ sys.dont_write_bytecode = True   # niente __pycache__ nelle cartelle di produzio
 import atexit  # noqa: E402
 import collections  # noqa: E402
 import hashlib  # noqa: E402
+import http.client  # noqa: E402
+import subprocess  # noqa: E402
+import re  # noqa: E402
 import http.server  # noqa: E402
 import importlib  # noqa: E402
 import json  # noqa: E402
@@ -32,6 +35,13 @@ from pathlib import Path  # noqa: E402
 
 QUI = Path(__file__).resolve().parent.parent          # il worktree (o la cartella di riflesso.py)
 P_FINTO, P_PROXY = 18090, 18091                        # porte fisse: nello spazio isolato sono libere
+# G2 di PIANO-AGENTE-QWEN4 (10/12): G2=1 -> stress con Qwen4 VERO su CPU, acceso qui dentro sulla P_VERO coi flag di
+# llama-35b.service.qwen4 (-ngl 0, senza cache degli esperti); al finto restano Lux, ponte, /control-vector e /lux-read.
+# Al posto dei 9 passi: G2_TURNI turni di chat (messaggi di G2_SCAMBI), pensatoio ogni 10, soglie scalate (G2_50KT,
+# G2_CW) per vedere q272, conto alla rovescia, switch e promozione; controlli dopo ogni turno; uscita in G2_OUT.
+# Lanciare con TMPDIR=/dev/shm/<cartella> (i file degli slot sono ~400 MB l'uno; / e' quasi pieno).
+G2 = os.environ.get("G2") == "1"
+P_VERO = 18093
 VIETATI = ("/data/memoria-episodica-affettiva", "/data/workspace", "/dev/shm/agente-kv")
 PORTE_VERE = (8008, 8090, 8091, 8132)
 # file di sola lettura che possono restare dove sono (mai scritti dalla fotografia)
@@ -127,14 +137,40 @@ for _n, _r in [("VETTORI_SPENTI", "vettori-spenti"), ("DIARIO", "diario-riflessi
                ("RIEPILOGO", "riepilogo.json"), ("RIEPILOGO_PROMUOVI", ".riepilogo-promuovi"),
                ("RIEPILOGO_LOG", "logRiepilogo.md"), ("DORMI_FLAG", ".dormi-richiesto"),
                ("SWITCH_IN_CORSO", ".switch-in-corso"), ("FISSA", "riepilogo-fissa.json"),
-               ("MEMORIA_B", "memoria-b.json"), ("MASTER", "master.json"),
-               ("STREAM_LIVE", "stream-live.log"), ("VOLO", "chat-in-volo"), ("FASE", "fase")]:
+               ("MEMORIA_B", "memoria-b.json"), ("MEMORIA_A", "memoria-a-sessione.json"), ("MASTER", "master.json"),
+               ("STREAM_LIVE", "stream-live.log"), ("VOLO", "chat-in-volo"), ("FASE", "fase"),
+               ("TMP", "agente-img"), ("ARCHIVIO", "lux-immagini")]:   # 1.27.0: riflesso_immagini
     metti_percorso(_n, _r)
 KV = Path(prendi("KV_RAM"))
 KV.mkdir()
+if G2:
+    _O = "/data/gguf/qwen4-35b-a3b"
+    VERO = subprocess.Popen(
+        ["/data/luxifer-v4/build/bin/llama-server", "-m", f"{_O}/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+         "-md", f"{_O}/mtp-Qwen4-35B-A3B-Q8_0-1207.gguf", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2",
+         "--port", str(P_VERO), "--host", "127.0.0.1", "-ngl", "0", "-ngld", "0", "--fit", "off", "--flash-attn", "on",
+         "--threads", "8", "--threads-batch", "8", "-np", "2", "--kv-unified", "--no-cache-idle-slots", "-c", "113000",
+         "--slot-save-path", str(KV), "--ctx-checkpoints", "8", "--checkpoint-min-step", "0", "--repeat-penalty", "1.0",
+         "--reasoning-effort", "high", "--reasoning-budget", "1024", "--temp", "1.0", "--top-k", "20", "--top-p", "0.95",
+         "--min-p", "0.0", "--presence-penalty", "0.0"],
+        stdout=open(os.environ.get("G2_LOG_SERVER", os.devnull), "w"), stderr=subprocess.STDOUT,
+        env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})   # solo CPU: la scheda e' di altri
+    atexit.register(VERO.terminate)
+    import urllib.request
+    for _ in range(900):   # /health risponde 200 solo a modello caricato
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{P_VERO}/health", timeout=2)
+            break
+        except OSError:
+            if VERO.poll() is not None:
+                sys.exit("STOP: il Qwen4 di prova e' caduto all'avvio (G2_LOG_SERVER)")
+            time.sleep(1)
+    else:
+        sys.exit("STOP: il Qwen4 di prova non si e' acceso")
 metti("UPSTREAM", ("127.0.0.1", P_FINTO))
 metti("LUX", f"http://127.0.0.1:{P_FINTO}/consegna")
 metti("LUX_FORZA", f"http://127.0.0.1:{P_FINTO}/forza")
+metti("LUX_BASE", f"http://127.0.0.1:{P_FINTO}")   # 10/12: alux/qlux (riflesso_memoria.py:378)
 metti("HS", f"http://127.0.0.1:{P_FINTO}")
 prendi("_sam_accesa").__defaults__ = (("127.0.0.1", P_FINTO),)   # trappola 11
 VE.omeostato.FILE = Path(T / "stato-emotivo.json")
@@ -144,6 +180,8 @@ VE.omeostato.CONF = Path(T / "eutimia.json")
 FINTO = {}   # la configurazione del finto per la richiesta in corso (vedi PASSI)
 metti("_typing", lambda: False)
 metti("_motore_attivo", lambda: False)
+metti("_usa_profilo", lambda: None)   # 10/12: profilo del modello senza server (vettori finti sotto)
+metti("_copia_dopo_quiete", lambda *a, **k: None)   # 10/12: kv-disco (14/11) aspetta 60 s veri di quiete: qui niente copia su SSD
 metti("_skills_da_hermes", lambda tools: FINTO["elenco"])
 OMEOSTATO.random = random.Random(0)   # il ritorno eutimico ha un rumore gaussiano: fermato con un seme
 
@@ -280,7 +318,23 @@ def _sse():
     return "".join(f"data: {r}\n\n" for r in righe + ["[DONE]"]).encode()
 
 
+INOLTRATI = {"/completion", "/apply-template", "/tokenize", "/props", "/health", "/v1/chat/completions"}
+
+
+def _vero(metodo, percorso, corpo):
+    """G2: la richiesta al Qwen4 vero, byte come arrivano"""
+    c = http.client.HTTPConnection("127.0.0.1", P_VERO, timeout=7200)
+    try:
+        c.request(metodo, percorso, body=corpo, headers={"Content-Type": "application/json"} if corpo else {})
+        r = c.getresponse()
+        return r.status, r.getheader("Content-Type", "application/json"), r.read()
+    finally:
+        c.close()
+
+
 def _risposta(metodo, percorso, corpo):
+    if G2 and (percorso.split("?")[0] in INOLTRATI or percorso.startswith("/slots")):
+        return _vero(metodo, percorso, corpo)
     d = {}
     if corpo:
         try:
@@ -293,7 +347,7 @@ def _risposta(metodo, percorso, corpo):
     if percorso == "/slots" and metodo == "GET":
         return 200, js, [{"id": 0, "id_task": -1, "n_ctx": 262144, "n_prompt_tokens": FINTO["n_tok"],
                           "is_processing": False}]
-    if percorso.startswith("/slots/0?action="):
+    if re.match(r"/slots/\d+\?action=", percorso):   # fase E: anche lo slot 1 della sintesi
         azione, nome = percorso.split("=", 1)[1], d.get("filename", "")
         f = KV / nome
         if azione == "save":
@@ -305,6 +359,8 @@ def _risposta(metodo, percorso, corpo):
             return 200, js, {"id_slot": 0, "filename": nome, "n_restored": FINTO["n_tok"], "n_read": 1000}
     if percorso == "/apply-template":
         return 200, js, {"prompt": _rendi(d)}
+    if percorso == "/tokenize":   # fase E (piano syncache): un token a parola
+        return 200, js, {"tokens": list(range(len(d.get("content", "").split())))}
     if percorso == "/completion":
         testo = FINTO["riepilogo"].replace("{passo}", str(FINTO["passo"])) if d.get("n_predict", 0) > 1 else "."
         return 200, js, {"content": testo, "stop": True, "tokens_predicted": d.get("n_predict", 1),
@@ -380,9 +436,9 @@ def quiete():
             return
         trascorso = time.monotonic() - t0
         timer = [t for t in extra if isinstance(t, threading.Timer)]
-        if timer and trascorso > 30:
+        if timer and trascorso > (3600 if G2 else 30):
             sys.exit(f"STOP: Timer vivo oltre 30 s: {[t.name for t in timer]}")
-        if trascorso > 120:
+        if trascorso > (3600 if G2 else 120):
             sys.exit(f"STOP: nessuna quiete dopo 120 s, thread: {[t.name for t in extra]}")
         time.sleep(0.05)
 
@@ -540,6 +596,79 @@ def _breve(riga):
     return "; ".join(f"{k}: {json.dumps(v, ensure_ascii=False)[:90]}" for k, v in d.items() if k != "ts")
 
 
+def _testo_sse(grezzo):
+    out = []
+    for r in grezzo.split("\n"):
+        if r.startswith("data: {"):
+            for c in json.loads(r[6:]).get("choices", []):
+                out.append((c.get("delta") or {}).get("content") or "")
+    return "".join(out)
+
+
+def stress():
+    """G2: TURNI turni veri; dopo ognuno lo stato degli slot (save di prova: dice i token che ci sono, non li cambia)"""
+    rp, st = sys.modules["riflesso_riepilogo"], sys.modules["riflesso_stato"]
+    rp.SOGLIA_50KT = int(os.environ.get("G2_50KT", "3000"))
+    st.SOGLIA_CW = int(os.environ.get("G2_CW", "9000"))
+    scambi = json.loads(Path(os.environ["G2_SCAMBI"]).read_text(encoding="utf-8"))
+
+    def salvato(i):
+        stato, _, b = _vero("POST", f"/slots/{i}?action=save", json.dumps({"filename": f"sonda-{i}.kv"}).encode())
+        return json.loads(b).get("n_saved") if stato == 200 else None
+
+    def prefisso(v):
+        p0 = rp._resa_sintesi((rp.SINTESI / f"SKILL-compressione-{v}.md").read_text(encoding="utf-8"), "§§§")
+        return len(json.loads(_vero("POST", "/tokenize", json.dumps({"content": p0.split("§§§")[0]}).encode())[2])["tokens"])
+
+    pref = {v: prefisso(v) for v in ("q273", "q272")}
+    print("prefissi", pref, flush=True)
+    sistema, msgs, rapporto, errori = SYSTEM_A, [], [], []
+    extra = {"max_tokens": 1500, "chat_template_kwargs": {"reasoning_effort": "low"}}
+    for turno in range(1, int(os.environ.get("G2_TURNI", "50")) + 1):
+        OROLOGIO[0] += 1000
+        if Path(prendi("DORMI_FLAG")).exists():
+            prima_della_promozione()
+            sistema, msgs = SYSTEM_B, []
+        FINTO.clear()
+        FINTO.update(BASE, passo=turno, consegna=("joy", "vissuto") if turno % 3 == 0 else None)
+        if turno % 10 == 5:   # il pensatoio entra fra due turni della chat
+            manda("POST", CHAT, {"model": "qwen4", "stream": True, "messages": PENS, "tools": TOOLS, **extra})
+            quiete()
+            OROLOGIO[0] += 1000
+        msgs.append(u(scambi[turno % len(scambi)]["utente"]))
+        risposta = _testo_sse(manda("POST", CHAT, {**chat(sistema, msgs), **extra}).decode("utf-8", "replace"))
+        msgs.append(a(risposta))
+        quiete()
+        r = {"turno": turno, "tok_chat": st._tok_cw["chat"], "slot0": salvato(0), "slot1": salvato(1),
+             "nuovi": len(rp._riepilogo_carica()["nuovi"]), "blocco": len(rp._riepilogo_carica()["blocco"]),
+             "conto": dict(st._conto_cw), "kv": sorted(p.name for p in KV.glob("*.kv") if not p.name.startswith("sonda")),
+             "diario": [_breve(x) for x in _righe_nuove().get("diario-riflessi.jsonl", [])],
+             "errori del proxy": ERRORI_PROXY[:], "risposta": risposta[:120]}
+        ERRORI_PROXY.clear()
+        if not r["slot0"]:
+            errori.append(f"{turno}: slot 0 vuoto")
+        if r["slot1"] and all(abs(r["slot1"] - n) > 1 for n in pref.values()):
+            errori.append(f"{turno}: slot 1 non al prefisso ({r['slot1']} token, prefissi {pref})")
+        if "chat.kv" not in r["kv"]:
+            errori.append(f"{turno}: niente chat.kv")
+        if r["errori del proxy"] or any(k in " ".join(r["diario"]) for k in ("fallit", "rotta", "non messo", "errore")):
+            errori.append(f"{turno}: errori {r['errori del proxy']} {r['diario']}")
+        print(json.dumps(r, ensure_ascii=False), flush=True)
+        rapporto.append(r)
+    controlla_isolamento()
+    ve = (T / "diario-via-emotiva.jsonl").read_text(encoding="utf-8").splitlines() if (T / "diario-via-emotiva.jsonl").exists() else []
+    esito = {"turni": rapporto, "errori": errori, "prefissi": pref, "righe della via emotiva": len(ve),
+             "diario": (T / "diario-riflessi.jsonl").read_text(encoding="utf-8").splitlines()}
+    Path(os.environ.get("G2_OUT", "g2.json")).write_text(json.dumps(esito, ensure_ascii=False, indent=1), encoding="utf-8")
+    print("ERRORI G2:", len(errori), *errori, sep="\n", flush=True)
+    finto.shutdown()
+    proxy.shutdown()
+    sys.exit(1 if errori else 0)
+
+
+if G2:
+    stress()
+
 # i nomi dei moduli cambiano con la divisione: solo su stderr, mai nel JSON (che deve restare identico)
 print(f"moduli: {[m.__name__ for m in MODULI]}; percorsi assoluti fuori dalla cartella temporanea (sola lettura o "
       f"stringhe del container): {FUORI_TEMP}", file=sys.stderr)
@@ -598,14 +727,15 @@ RAMI = {
     and _chiamate(P[1], "POST /consegna") == 1,
     "2 elenco skill nuovo": _ha(P[1], "elenco skill nuovo nella CW del riepilogo"),
     "3 vectreflexstop": _ha(P[2], "kill: \"vectreflexstop scritto dall'agente\"") and _ha(P[2], "vettore: null"),
-    "3 riepilogo scartato": _ha(P[2], "scartato, niente write_file"),
-    "4 pensatoio: scambio, vettore, avviso 100k": _ha(P[3], "scambio -> pensatoio", "avviso 100k -> pensatoio")
+    "1 riga del riepilogo dalla sintesi nello slot 1 (q273)": "kv/sintesi-q273.kv" in P[0]["riassunto"]["file dopo il passo"],
+    "4 pensatoio: scambio, vettore, avviso di spazio": _ha(P[3], "scambio -> pensatoio", "avviso di spazio -> pensatoio")
+    and "tra 10000 token finisco lo spazio per conservare questa riflessione" in json.dumps(P[3]["ricevute dal finto"], ensure_ascii=False)   # 120k: oltre 90k (R39)
     and '"vettore": ["tristezza"' in diari and _chiamate(P[3], "POST /control-vector") == 2,
     "5 cron: slot ceduto": _ha(P[4], "flusso estraneo: slot ceduto") and _chiamate(P[4], "GET /props") == 1,
     "6 +lux e qlux": _ha(P[5], "+lux", "qlux") and _chiamate(P[5], "POST /consegna") == 2,
-    "7 riepilogo ok, avviso 90k, [cwswitch], vettore": _ha(P[6], "scambio -> chat", "switch: [cwswitch]")
-    and _ha(P[6], 'vettore: ["gioia"') and not _ha(P[6], "kill")
-    and "superato i 90mila token" in json.dumps(P[6]["ricevute dal finto"], ensure_ascii=False),
+    "7 riepilogo oltre 50kt in q272, vettore": _ha(P[6], "scambio -> chat")
+    and "kv/sintesi-q272.kv" in P[6]["riassunto"]["file dopo il passo"]
+    and _ha(P[6], 'vettore: ["gioia"') and not _ha(P[6], "kill"),
     "8 promozione": _ha(P[7], "dormita: ") and ".riepilogo-promuovi" not in P[7]["riassunto"]["file dopo il passo"],
     "9 switch oltre 100k": _ha(P[8], "switch: oltre 100k") and ".dormi-richiesto" in P[8]["riassunto"]["file dopo il passo"],
     "nessun errore del proxy": not any(p["errori del proxy"] for p in P),

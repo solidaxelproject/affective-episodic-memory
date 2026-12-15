@@ -122,17 +122,19 @@ class Ricombina:
                 + B.GAMMA * np.log1p(np.linalg.norm(self.C[js], axis=1) / self.normC) + B.LAMBDA_0 * (D / D_norm) * cos)
 
     def ricombina(self, testo, numero=1, oggi=None, esclusi=(), ora=None, soglia=B.SOGLIA_RICHIAMO, emozione=None,
-                  traccia=None, coda=None):
+                  traccia=None, coda=None, immagini=()):
         """1.22.0 (l'utente 13/11, interfase 2-3, PIANO-INTERFASE-23-TRATTI.md): la ricombinazione mnemonica di
         memorinvolontaria. Candidati = ricordi in coda + i primi RICORDI_TRATTI del richiamo, se almeno uno passa la
         soglia (senza esclusi e ricordi corretti); di ognuno la frase accesa piu' attiva (A_j); affiorano i tratti sopra
         TAU, i piu' attivi prima, al massimo TRATTI_MAX e TOKEN_MAX. Rinforza solo gli archi dei tratti (D1). Coda e archi fra ricordi come
         la 1.21.0. Torna None (niente) o {"risposta", "nid", "codici", "archi", "dominante", "impronta"}: dominante =
         quella dell'engramma acceso piu' importante (il vettore), impronta = la sua firma per l'omeostato"""
+        att = self._accendi_foto(testo, immagini)   # 1.27.0 (D16)
+        if att is None:
+            return None
         oggi = LUX.orologio() if oggi is None else oggi
         ora = time.time() if ora is None else ora
         via = {self.da_codice[c] for c in esclusi if c in self.da_codice} | self.errati
-        att = self.accendi(testo)
         punti = [(n, p) for n, p in self.richiama(testo, len(self.ricordi), 0.0, oggi=oggi, ora=ora, emozione=emozione,
                                                    traccia=traccia, att=att) if n not in via]
         # la soglia decide SE affiora qualcosa (come prima); se si', i tratti escono dai primi RICORDI_TRATTI anche sotto
@@ -146,16 +148,22 @@ class Ricombina:
                           and r in self.ricordi][:B.RICORDI_TRATTI]
         vecchi = [] if coda is None else [n for c in dict.fromkeys(coda) for n in [self.da_codice.get(c)]
                                           if n is not None and n not in via]
+        # 1.27.0 (D16): i ricordi-immagine accesi dalla foto (o in coda) vanno in testa su una riga loro, fuori dai tratti
+        # (revisione 13/12: " ".join(t.split()) toglie la MARCA, \x1e conta come spazio); i loro legati sono candidati
+        foto = [n for n in dict.fromkeys(vecchi + selezione) if n in self.ricordi_img]
+        seguono = {x for n in foto for x in self._legati(n)} - via
         u, assi, calma, D, D_norm = B.umore44()
         col = [B.EMOZIONI.index(a) for a in assi]
         Fa = self.facilita_archi(oggi)
         cand = []
-        for n in dict.fromkeys(vecchi + selezione):
+        for n in dict.fromkeys(vecchi + selezione + sorted(seguono)):
+            if n in self.ricordi_img:
+                continue
             meglio = None
             for t, js, eng in self.frasi(n):
                 # revisione 13/11: un ricordo in coda e' gia' stato richiamato, la sua frase piu' attiva entra anche se il
                 # messaggio nuovo non ne accende nessuna parola (senza, la coda non usciva quasi mai: 6 su 236)
-                if js and (n in vecchi or eng & acc.keys()):
+                if js and (n in vecchi or n in seguono or eng & acc.keys()):
                     a = float(self._attivazione(acc, js, eng, Fa, col, u - calma, D, D_norm).max())
                     if meglio is None or a > meglio[0]:
                         meglio = (a, n, " ".join(t.split()), js, eng)   # un tratto per riga: niente a capo dentro
@@ -166,7 +174,21 @@ class Ricombina:
             if a > B.TAU and len(presi) < B.TRATTI_MAX and tok + len(t) / B.CAR_TOKEN <= B.TOKEN_MAX:
                 presi.append((n, t, js, eng))
                 tok += len(t) / B.CAR_TOKEN
-        mostrati = [n for n, _, _, _ in presi]
+        # 1.27.0 (D15): l'immagine segue il tratto del suo ricordo su una riga sua, fuori dal conto di TOKEN_MAX (D3)
+        presi_n = {n for n, _, _, _ in presi}
+        righe, mostrati, archi = [], [], []
+        for img in foto:
+            righe.append(self.ricomponi(img))
+            mostrati.append(img)
+            archi += self.per_ricordo.get(img, [])
+        for n, t, js, _ in presi:
+            righe.append(t)
+            mostrati.append(n)
+            archi += js
+            for img in sorted(self.immagini_di.get(n, set()) - via - presi_n - set(mostrati)):
+                righe.append(self.ricomponi(img))
+                mostrati.append(img)
+                archi += self.per_ricordo.get(img, [])
         cambiato = self._aggiorna_ponti(att)   # 1.23.0: prima i ponti che c'erano, poi quelli nuovi
         self._nascite(att, presi)
         if coda is not None:   # 1.21.0: la selezione entra in coda; chi e' mostrato ne esce
@@ -183,17 +205,16 @@ class Ricombina:
             traccia["oltre_soglia"] = any(ps.get(n, soglia) < soglia for n in sopra)
             traccia["testa"] = sopra[:1]
             traccia["candidati"] = [x for x in traccia.get("candidati", []) if x[1] * (1 + B.TRACCIA_K_MAX) >= soglia]
-        if not presi:
+        if not mostrati:
             if coda is not None or cambiato:   # 1.23.0: anche i ponti cambiati (revisione 13/11)
                 self.salva_stato()
             return None
         for n in mostrati:   # 1.17.0: ultimo richiamo
             self.R[n] = ora
-        archi = [j for _, _, js, _ in presi for j in js]
         self.rinforza_archi(archi, oggi)   # D1: solo i tratti; salva lo stato (anche coda e archi fra ricordi)
         self.predisponi(mostrati, ora, oggi)
         _, firma, fz = self._guida(att, Fa, col)
-        return {"risposta": "\n".join([f"{numero}° ricombinazione mnemonica"] + [t for _, t, _, _ in presi]),
+        return {"risposta": "\n".join([f"{numero}° ricombinazione mnemonica"] + righe),
                 "nid": mostrati, "codici": [self.ricordi[n]["codice"] for n in mostrati], "archi": archi,
                 "dominante": None if firma is None else assi[int(np.argmax(firma))],
                 "impronta": None if fz is None else {e: float(v) for e, v in zip(assi, fz)}}

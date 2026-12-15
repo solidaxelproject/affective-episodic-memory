@@ -24,7 +24,11 @@ MARKER = "/data/memoria-episodica-affettiva/.ultimo-consolidamento"
 KV_RAM = "/dev/shm/agente-kv"
 KV_SSD = "/data/workspace/kv-slots"
 KV_FILES = ("chat.kv", "pensatoio.kv")
-KV_BYTES_TOK = 22900          # ~22,9 KB/token misurati (640MB / 28k tok)
+# Qwen4 su luxifer v4: file dello slot = parte fissa (stato ricorrente, checkpoint, testa MTP) + byte a token;
+# misurati su 4.396, 4.896 e 6.395 token. Con piu' checkpoint la parte fissa cresce e la stima sale di qualche
+# migliaio di token; esatto = n_saved della save
+KV_BYTES_TOK = 28_248
+KV_FISSO = 214_426_144
 CTX_DEFAULT = 143360
 FREEZE = "/usr/local/bin/pensatoio-freeze"
 AGENTE_START = "/usr/local/bin/agente-start"
@@ -60,7 +64,7 @@ def _tier(base):
         p = os.path.join(base, nome)
         if os.path.isfile(p):
             st = os.stat(p)
-            out.append({"nome": nome, "tok": st.st_size // KV_BYTES_TOK,
+            out.append({"nome": nome, "tok": max(0, st.st_size - KV_FISSO) // KV_BYTES_TOK,
                         "salvato": time.strftime("%d/%m %H:%M", time.localtime(st.st_mtime))})
     return out
 
@@ -73,7 +77,7 @@ def _sistema():
         if slots:
             npast = slots[0].get("n_past", 0)
             ctx = slots[0].get("n_ctx", ctx)
-            busy = bool(slots[0].get("is_processing"))
+            busy = any(s.get("is_processing") for s in slots)   # anche la sintesi nello slot 1
     out = subprocess.run(
         ["journalctl", "--user", "-u", "llama-35b.service", "-n", "400",
          "--no-pager", "-o", "cat"], capture_output=True, text=True).stdout

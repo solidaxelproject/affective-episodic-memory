@@ -83,4 +83,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # Schemi fase 4 (l'utente 14/12, S13): registro dei turni veri in schemi/turni/ (PIANO-SCHEMI-FASE4.md)
+    import traccia
+    traccia.accendi("sincronizza-richiami")
     sys.exit(main())

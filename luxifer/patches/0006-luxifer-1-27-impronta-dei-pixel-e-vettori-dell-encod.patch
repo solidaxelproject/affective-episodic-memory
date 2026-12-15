@@ -1,0 +1,153 @@
+From c02e90849dcac7a9ae2b44f5e1ff38f65daf1cdb Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 06/12] luxifer 1.27: impronta dei pixel e vettori dell'encoder
+ a 8 bit salvati e riusati (l'utente 12/12, PIANO-1.27-IMMAGINI fase 1)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/mtmd/mtmd.cpp | 89 ++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 87 insertions(+), 2 deletions(-)
+
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index 5c5c671d0..4a64ee11d 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -1,4 +1,5 @@
+ #include "mtmd-subcontext.h"
++#include "hash/hash.h"
+ #include "models/models.h"
+ #include "mtmd-impl.h"
+ #include "mtmd.h"
+@@ -312,6 +313,7 @@ struct mtmd_image_tokens {
+     }
+     mtmd_image_f32_batch batch_f32; // preprocessed image patches
+     std::string id; // optional user-defined ID, useful for KV cache tracking
++    std::string id_pixel; // luxifer 1.27 (12/12): SHA-256 dei pixel RGB, chiave dell'archivio delle immagini
+ 
+     // true if one of entries in batch_f32 is a placeholder
+     bool is_placeholder() const {
+@@ -337,7 +339,7 @@ struct mtmd_image_tokens {
+     }
+ 
+     mtmd_image_tokens clone() {
+-        return mtmd_image_tokens{
++        mtmd_image_tokens c{
+             nx,
+             ny,
+             pos,
+@@ -346,6 +348,8 @@ struct mtmd_image_tokens {
+             batch_f32.clone(),
+             id
+         };
++        c.id_pixel = id_pixel;   // luxifer 1.27: il server codifica da una copia
++        return c;
+     }
+ 
+     void serialize(mtmd_serialization & ser) const {
+@@ -2152,6 +2156,10 @@ struct mtmd_tokenizer {
+ 
+                 image_tokens->batch_f32 = std::move(batch_f32);
+                 image_tokens->id = bitmaps[0]->id; // optional
++                const auto & px = bitmaps[0]->get_ro_buf();   // luxifer 1.27 (12/12): chiave dell'archivio
++                if (!px.empty() && !bitmaps[0]->is_audio) {
++                    image_tokens->id_pixel = hash_sha256_hex(px.data(), px.size());
++                }
+ 
+                 LOG_DBG("image_tokens->nx = %d\n", image_tokens->nx);
+                 LOG_DBG("image_tokens->ny = %d\n", image_tokens->ny);
+@@ -2722,6 +2730,68 @@ static int32_t mtmd_qwen3tts_ref_encode(mtmd_context * ctx, const mtmd_audio_tok
+     return 0;
+ }
+ 
++// luxifer 1.27 (l'utente 12/12, PIANO-1.27-IMMAGINI fase 1): vettori dell'encoder a 8 bit, salvati e riusati.
++// File <chiave>.emb: "LUXE", u32 versione=1, nx, ny, n_tok, n_embd, f32 scale[n_tok], i8 dati[n_tok*n_embd].
++static bool lux_emb_leggi(const std::string & f, const mtmd_image_tokens * it, size_t n_embd, std::vector<float> & out) {
++    FILE * fp = fopen(f.c_str(), "rb");
++    if (!fp) {
++        return false;
++    }
++    char magic[4];
++    uint32_t h[5];
++    bool ok = fread(magic, 1, 4, fp) == 4 && memcmp(magic, "LUXE", 4) == 0 && fread(h, 4, 5, fp) == 5
++           && h[0] == 1 && h[1] == it->nx && h[2] == it->ny && h[3] == it->n_tokens() && h[4] == n_embd;
++    std::vector<float> scale;
++    std::vector<int8_t> q;
++    if (ok) {
++        scale.resize(h[3]);
++        q.resize((size_t) h[3] * n_embd);
++        ok = fread(scale.data(), 4, scale.size(), fp) == scale.size() && fread(q.data(), 1, q.size(), fp) == q.size();
++    }
++    fclose(fp);
++    if (!ok) {
++        LOG_WRN("lux-img: %s non valido o di un'altra griglia, si codifica\n", f.c_str());
++        return false;
++    }
++    out.resize(q.size());
++    for (size_t r = 0; r < scale.size(); r++) {
++        for (size_t i = 0; i < n_embd; i++) {
++            out[r * n_embd + i] = q[r * n_embd + i] * scale[r];
++        }
++    }
++    return true;
++}
++
++static void lux_emb_scrivi(const std::string & f, const mtmd_image_tokens * it, size_t n_embd, const std::vector<float> & x) {
++    const size_t n_tok = x.size() / n_embd;
++    std::vector<float> scale(n_tok);
++    std::vector<int8_t> q(x.size());
++    for (size_t r = 0; r < n_tok; r++) {
++        float m = 0.0f;
++        for (size_t i = 0; i < n_embd; i++) {
++            m = std::max(m, std::fabs(x[r * n_embd + i]));
++        }
++        scale[r] = m > 0.0f ? m / 127.0f : 1.0f;
++        for (size_t i = 0; i < n_embd; i++) {
++            q[r * n_embd + i] = (int8_t) std::lround(x[r * n_embd + i] / scale[r]);
++        }
++    }
++    const uint32_t h[5] = { 1, it->nx, it->ny, (uint32_t) n_tok, (uint32_t) n_embd };
++    const std::string t = f + ".tmp";
++    FILE * fp = fopen(t.c_str(), "wb");
++    if (!fp) {
++        LOG_WRN("lux-img: non posso scrivere %s\n", t.c_str());
++        return;
++    }
++    bool ok = fwrite("LUXE", 1, 4, fp) == 4 && fwrite(h, 4, 5, fp) == 5 && fwrite(scale.data(), 4, n_tok, fp) == n_tok
++           && fwrite(q.data(), 1, q.size(), fp) == q.size();
++    ok = (fclose(fp) == 0) && ok;
++    if (!ok || rename(t.c_str(), f.c_str()) != 0) {
++        remove(t.c_str());
++        LOG_WRN("lux-img: scrittura di %s fallita\n", f.c_str());
++    }
++}
++
+ static int32_t mtmd_encode_chunk_impl(mtmd_context * ctx, const mtmd_input_chunk * chunk, std::vector<float> & out_embd) {
+     ctx->gen_ref = {}; // see mtmd_gen_state_set_ref()
+     if (chunk->type == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+@@ -2740,7 +2810,22 @@ static int32_t mtmd_encode_chunk_impl(mtmd_context * ctx, const mtmd_input_chunk
+             LOG_ERR("%s: image tokens batch is placeholder\n", __func__);
+             return 1;
+         }
+-        return mtmd_encode_impl(ctx, chunk->tokens_image.get(), out_embd);
++        // ponytail: qwen3vl non unisce piu' immagini in un batch (support_batch false), quindi out_embd e' di
++        // un'immagine sola; con un modello che le unisce, riusare e scrivere solo a batch di un chunk
++        const mtmd_image_tokens * it = chunk->tokens_image.get();
++        const char * arch = getenv("LUX_IMG_ARCHIVIO");
++        const char * tmp  = getenv("LUX_IMG_TMP");
++        const size_t n_embd = (size_t) ctx->n_embd_out();
++        if ((arch && !it->id_pixel.empty() && lux_emb_leggi(std::string(arch) + "/" + it->id_pixel + ".emb", it, n_embd, out_embd))
++         || (tmp && !it->id.empty() && lux_emb_leggi(std::string(tmp) + "/" + it->id + ".emb", it, n_embd, out_embd))) {
++            LOG_INF("lux-img: vettori riusati (%u token)\n", it->n_tokens());
++            return 0;
++        }
++        const int32_t res = mtmd_encode_impl(ctx, it, out_embd);
++        if (res == 0 && tmp && !it->id.empty()) {   // ponytail: scrittura sincrona, ~1,6 MB in /dev/shm
++            lux_emb_scrivi(std::string(tmp) + "/" + it->id + ".emb", it, n_embd, out_embd);
++        }
++        return res;
+     } else if (chunk->type == MTMD_INPUT_CHUNK_TYPE_AUDIO) {
+         if (chunk->tokens_audio == nullptr) {
+             LOG_ERR("%s: audio tokens are null\n", __func__);
+-- 
+2.43.0

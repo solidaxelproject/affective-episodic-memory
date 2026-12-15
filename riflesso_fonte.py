@@ -4,6 +4,7 @@ import json
 import re
 from urllib.parse import urlsplit
 import riflesso_comune as C
+import riflesso_immagini as IM
 
 
 LETTURA_MIN = 400      # manopola: sotto tanti caratteri di prosa, un risultato di
@@ -35,8 +36,8 @@ def _e_ricordo(m, ids):
 
 def _codici_nei_messaggi(msgs):
     ids = _ids_ricordo(msgs)
-    return {c for m in msgs if _e_ricordo(m, ids) and isinstance(m.get("content"), str)
-            for c in _CODICE_TOOL.findall(m["content"])}
+    return {c for m in msgs if _e_ricordo(m, ids)   # 1.27.0: anche il ricordo-immagine (contenuto a parti)
+            for c in _CODICE_TOOL.findall(m["content"] if isinstance(m.get("content"), str) else IM.testo(m.get("content")))}
 
 
 # 25/07, progetto: nel pensatoio l'ultimo messaggio user NON è una frase, è tutto
@@ -84,10 +85,11 @@ def _fonte_indice(msgs):
     for i in range(len(msgs) - 1, -1, -1):
         m = msgs[i]
         c = m.get("content")
-        if not isinstance(c, str):
+        if m.get("role") == "user" and isinstance(c, (str, list)):   # 1.27.0: user vuoto ferma la ricerca, come prima
+            return i, c if isinstance(c, str) else IM.testo(c)
+        c = c if isinstance(c, str) else IM.testo(c)   # 1.27.0: le parti (immagini) col loro testo
+        if not c:
             continue
-        if m.get("role") == "user":
-            return i, c
         if m.get("role") == "tool" and not _e_ricordo(m, ids):
             prosa = _leggibile(c)
             if len(prosa) >= LETTURA_MIN:

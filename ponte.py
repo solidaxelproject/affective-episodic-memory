@@ -13,6 +13,8 @@ import urllib.request
 
 import numpy as np
 
+import profilo
+
 URL = os.environ.get("PONTE_URL", "http://127.0.0.1:8090")
 
 # Il layer della sonda semantica: L29, scelto il 29/07 sui dati
@@ -42,6 +44,8 @@ def post(path, payload, timeout=600):
     """POST JSON al server. Ritorna (status, dict); su status HTTP di errore
     NON solleva (torna (codice, {})), così il chiamante decide il ripiego.
     Errori di rete (server giù) sollevano come sempre."""
+    if path == "/completion":   # -np 2 (piano syncache): senza id_slot il server sceglie lo slot da solo
+        payload = {"id_slot": 0, **payload}
     req = urllib.request.Request(URL + path, data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"})
     try:
@@ -90,6 +94,9 @@ def dirs_emozione(nome, fattore=1.0):
     non esiste. UNICA implementazione (gradino zero): la usano emozione() qui e
     _applica_flusso() del riflesso (la discesa della fase 2; il vettore del ricordo usa steering.py dall'11/11)."""
     z = np.load(EMO_NPZ)
+    larghezza = profilo.attivo(URL)["larghezza"]   # C4 (PIANO-AGENTE-QWEN4, 10/12): i vettori sono di Occamy
+    if z["dirs"].shape[-1] != larghezza:
+        raise profilo.Mancante(f"vettore del flusso da {z['dirs'].shape[-1]} e modello da {larghezza}")
     nomi = [str(n) for n in z["nomi"]]
     if nome not in nomi:
         return None

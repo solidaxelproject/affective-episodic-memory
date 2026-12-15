@@ -1,0 +1,113 @@
+From 1fd7890a70a635630450eff0d93ba848da8955b8 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 07/12] luxifer 1.27: /lux-read accetta un'immagine (l'utente
+ 12/12, PIANO-1.27-IMMAGINI fase 1)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/server/server-context.cpp | 64 +++++++++++++++++++++++++++------
+ 1 file changed, 53 insertions(+), 11 deletions(-)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index f24b65ff5..b7a04c7a9 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -6856,6 +6856,8 @@ void server_routes::init_routes() {
+         const json body = json::parse(req.body);
+ 
+         const std::string content = json_value(body, "content", std::string());
++        // luxifer 1.27 (l'utente 12/12, PIANO-1.27-IMMAGINI fase 1): "immagine" = base64 dei byte: stato davanti all'immagine
++        const std::string immagine = json_value(body, "immagine", std::string());
+         const int32_t il      = json_value(body, "layer", 34);
+         const int32_t n_layer = llama_model_n_layer(ctx_server.model_tgt);
+         if (content.empty()) {
+@@ -6867,6 +6869,10 @@ void server_routes::init_routes() {
+                 "layer %d out of range [0, %d)", il, n_layer), ERROR_TYPE_INVALID_REQUEST));
+             return res;
+         }
++        if (!immagine.empty() && ctx_server.mctx == nullptr) {
++            res->error(format_error_response("`immagine` needs the mmproj", ERROR_TYPE_INVALID_REQUEST));
++            return res;
++        }
+ 
+         struct lux_capture {
+             std::string target;
+@@ -6900,8 +6906,8 @@ void server_routes::init_routes() {
+         std::lock_guard<std::mutex> lock(lux_read_mtx);
+ 
+         llama_context_params cparams = llama_context_default_params();
+-        cparams.n_ctx    = 4096;
+-        cparams.n_batch  = 4096;
++        cparams.n_ctx    = immagine.empty() ? 4096 : 8192;
++        cparams.n_batch  = cparams.n_ctx;
+         cparams.n_ubatch = 512;
+         cparams.cb_eval  = [](struct ggml_tensor * t, bool ask, void * ud) -> bool {
+             auto * c = (lux_capture *) ud;
+@@ -6968,19 +6974,55 @@ void server_routes::init_routes() {
+             return res;
+         }
+ 
+-        const llama_vocab * vocab = llama_model_get_vocab(ctx_server.model_tgt);
+-        std::vector<llama_token> toks = common_tokenize(vocab, content, /*add_special*/ true, /*parse_special*/ false);
+         json out;
+         const int64_t tok_max = cap.per_token ? 512 : (int64_t) cparams.n_ctx;  // per_token: JSON grande
+-        if (toks.empty() || (int64_t) toks.size() > tok_max) {
++        auto rifiuta = [&](const std::string & msg) {
+             llama_free(lctx);
+-            res->error(format_error_response(string_format(
+-                "content tokenizes to %zu tokens (limits: 1..%" PRId64 ")", toks.size(), tok_max),
+-                ERROR_TYPE_INVALID_REQUEST));
+-            return res;
++            res->error(format_error_response(msg, ERROR_TYPE_INVALID_REQUEST));
++        };
++        std::vector<llama_token> toks;   // per_token: token_ids (solo testo)
++        int rc;
++        if (immagine.empty()) {
++            const llama_vocab * vocab = llama_model_get_vocab(ctx_server.model_tgt);
++            toks = common_tokenize(vocab, content, /*add_special*/ true, /*parse_special*/ false);
++            if (toks.empty() || (int64_t) toks.size() > tok_max) {
++                rifiuta(string_format("content tokenizes to %zu tokens (limits: 1..%" PRId64 ")", toks.size(), tok_max));
++                return res;
++            }
++            llama_batch batch = llama_batch_get_one(toks.data(), (int32_t) toks.size());
++            rc = llama_decode(lctx, batch);
++        } else {
++            std::string byte;
++            try {
++                byte = base64::decode(immagine);
++            } catch (const std::exception &) {
++                rifiuta("`immagine`: invalid base64");
++                return res;
++            }
++            mtmd_helper_init_opt opt = {};
++            auto w = mtmd_helper_bitmap_init_from_buf(ctx_server.mctx, (const unsigned char *) byte.data(), byte.size(), false, opt);
++            mtmd::bitmap_ptr bmp(w.bitmap);
++            mtmd_helper::video_ptr vid(w.video_ctx);
++            if (!bmp) {
++                rifiuta("`immagine`: unreadable image");
++                return res;
++            }
++            const std::string testo = std::string(get_media_marker()) + content;   // il segnaposto con cui il server ha creato mctx
++            mtmd_input_text inp = { testo.c_str(), testo.size(), /*add_special*/ true, /*parse_special*/ false };
++            mtmd::input_chunks_ptr chunks(mtmd_input_chunks_init());
++            const mtmd_bitmap * bm[] = { bmp.get() };
++            if (mtmd_tokenize(ctx_server.mctx, chunks.get(), &inp, bm, 1) != 0) {
++                rifiuta("`immagine`: tokenize failed");
++                return res;
++            }
++            const int64_t n_tok = (int64_t) mtmd_helper_get_n_tokens(chunks.get());
++            if (n_tok > tok_max) {
++                rifiuta(string_format("content + immagine: %" PRId64 " tokens (limit %" PRId64 ")", n_tok, tok_max));
++                return res;
++            }
++            llama_pos fine = 0;
++            rc = mtmd_helper_eval_chunks(ctx_server.mctx, lctx, chunks.get(), 0, 0, cparams.n_batch, false, &fine);
+         }
+-        llama_batch batch = llama_batch_get_one(toks.data(), (int32_t) toks.size());
+-        const int rc = llama_decode(lctx, batch);
+         llama_free(lctx);
+ 
+         if (rc != 0) {
+-- 
+2.43.0

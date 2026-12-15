@@ -15,6 +15,7 @@ import riflesso_stato as S
 import riflesso_comune as C
 RVE._via_emotiva = lambda *a: (None, None)   # 1.19.0: la via emotiva la prova engrammi/test_via_emotiva.py, mai la lente vera qui
 RVE._leggi_risposta = lambda *a: None
+VT._usa_profilo = lambda: None   # 10/12 (PIANO-AGENTE-QWEN4): niente server: vettori finti qui sotto, steering di oggi
 if not R.os.path.exists(R.steering.VETTORI):   # repo pubblico e CI: i vettori di steering sono dati, qui vettori finti
     import numpy as np
     _g = np.random.default_rng(0)
@@ -274,11 +275,7 @@ RP.RIEPILOGO_PROMUOVI = RP.RIEPILOGO.with_name(".riepilogo-promuovi")
 CA.KV_RAM = R.Path(tempfile.mkdtemp())
 RP.RIEPILOGO_LOG = R.Path(tempfile.mkdtemp()) / "logRiepilogo.md"
 RP.FISSA = R.Path(tempfile.mkdtemp()) / "riepilogo-fissa.json"   # R6: mai quello vero
-# 16/11: il testo della skill compressione-semantica nell'istruzione del riepilogo (mai il volume vero nei test)
-letture_skill = []
-RP._leggi_skill_compressione = lambda: letture_skill.append(1) or "---\nname: compressione-semantica\n---\n\n# Compressione semantica\n\nFcompress{prova}\n"
-assert RP._testo_skill_compressione() == "\n\nEcco la skill:\n\n# Compressione semantica\n\nFcompress{prova}"
-assert RP._testo_skill_compressione() and len(letture_skill) == 1, "letta una volta sola"
+RP.MEMORIA_A, RP.MEMORIA_B = RP.FISSA.with_name("memoria-a-sessione.json"), RP.FISSA.with_name("memoria-b.json")   # 4g.3
 
 
 def scrive(testo, path="/workspace/memoria/logRiepilogo.md", funzione="write_file"):
@@ -296,11 +293,11 @@ def sistema(resto):
 INTEST = RP.INTESTAZIONE_RIEPILOGO
 assert INTEST == ("Ecco dov'ero rimasta, questo è il succo della conversazione fino al momento in cui mi sono "
                   "addormentata:"), "intestazione diversa da quella approvata"
-assert RP.ISTRUZIONE_RIEPILOGO == (
-    "Devo scrivere il succo di quest'ultimo messaggio o di quello dell'utente se necessario: le informazioni salienti "
-    "che voglio conservare dell'ultimo scambio. Non i messaggi precedenti. Lo scrivo con la skill "
-    "compressione-semantica, in una riga. Se necessario posso inserire il codice di un ricordo che reputo utile per "
-    "questo riassunto. Se in questo scambio mi è affiorato un ricordo, aggiungo il suo codice. Lo scrivo con "
+assert RP.ISTRUZIONE_RIEPILOGO == (   # seconda persona (16/11), quella della misura della q272/q273 (D10)
+    "Devi scrivere il succo di quest'ultimo messaggio o di quello dell'utente se necessario: le informazioni salienti "
+    "che vuoi conservare dell'ultimo scambio. Non i messaggi precedenti. Lo scrivi con la skill "
+    "compressione-semantica, in una riga. Se necessario puoi inserire il codice di un ricordo che reputi utile per "
+    "questo riassunto. Se in questo scambio ti è affiorato un ricordo, aggiungi il suo codice. Lo scrivi con "
     "write_file in /workspace/memoria/logRiepilogo.md."), \
     "istruzione diversa da quella approvata"
 
@@ -358,6 +355,8 @@ VT.calma = lambda: (S._vettore_vivo.__setitem__(0, False), passi.append("calma")
 
 
 def chiedi(path, payload, rompi=None):
+    if path == "/tokenize":   # un token a parola (fase E: token dalla fine del riepilogo)
+        return {"tokens": payload["content"].split()}
     passi.append(path)
     chiesti.append((path, payload))
     if path == rompi:
@@ -365,47 +364,29 @@ def chiedi(path, payload, rompi=None):
     if path == "/apply-template":
         return {"prompt": "<|im_start|>system\nTOOLS\n" + payload["messages"][0]["content"]
                           + "<|im_end|>\n<|im_start|>user\n[utente] ciao<|im_end|>\n<|im_start|>assistant\n<think>\n"}
-    return {} if payload["n_predict"] == 1 else {"content": scrive("un saluto\n→ ciao")}
+    return {}
 
 
+# fase E (piano syncache): la riga la scrive la sintesi nello slot 1, provata da test_sintesi.py; qui finta
+risposta_sam, sintesi_viste = ["un saluto\n→ ciao"], []
+RP._sintesi = lambda utente, agente, dopo: sintesi_viste.append((utente, agente, dopo)) or passi.append("sintesi") or \
+    (" ".join(risposta_sam[0].split()), "q273")
 C._chiedi = chiedi
 (CA.KV_RAM / "riepilogo.kv").write_bytes(b"x")
 RP._riepilogo_salva({"blocco": ["r1"], "nuovi": ["n1"]})
 inoltrato = {"messages": [sistema("Conversation started: lunedi"), m("user", "[utente] ciao")], "tools": [STRUMENTO]}
 S._cw[0] = "chat"
 S._vettore_vivo[0] = True
-RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!", "lei mi saluta")
-assert passi == ["calma", "/apply-template", "/completion", "/apply-template", ("restore", "riepilogo.kv"),
+RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!")
+assert passi == ["calma", "sintesi", "/apply-template", ("restore", "riepilogo.kv"),
                  "/completion", ("save", "riepilogo.kv"), ("restore", "chat.kv")], passi
-assert chiesti[0][1] == inoltrato, "il prompt del riassunto deve partire dal corpo inoltrato esatto"
-# il <think> del turno resta: il riassunto riusa la cache della risposta appena data
-gen = chiesti[1][1]
-assert gen == {"prompt": ("<|im_start|>system\nTOOLS\n" + inoltrato["messages"][0]["content"]
-               + "<|im_end|>\n<|im_start|>user\n[utente] ciao<|im_end|>\n<|im_start|>assistant\n<think>\n"
-               + "lei mi saluta\n</think>\n\nciao l'utente!<|im_end|>\n<|im_start|>user\n" + RP.ISTRUZIONE_RIEPILOGO
-               + RP._testo_skill_compressione() + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"),
-               "n_predict": 220, "cache_prompt": True}, gen
+assert sintesi_viste[-1] == ("[utente] ciao", "ciao l'utente!", S._tok_cw["chat"]), sintesi_viste[-1]   # system senza blocco
 assert RP._riepilogo_carica() == {"blocco": ["r1"], "nuovi": ["n1", "un saluto → ciao"]}, "riga non aggiunta"
 assert RP.RIEPILOGO_LOG.read_text() == "un saluto → ciao\n", "riga non scritta in logRiepilogo.md"
-# l'utente 10/11 (skill riepilogo): solo write_file su logRiepilogo.md; altro strumento, altro file o testo semplice = scarto
-assert RP._riga_scritta("<tool_call>\n<function=write_file>\n<parameter=path>\n/workspace/memoria/logRiepilogo.md\n"
-                       "</parameter>\n<parameter=content>\ntagliata a met") == "\ntagliata a met"
-# 3.5.3 (10/11, diario della sera): lo stesso file visto dalla casa dell'agente; chiamata tagliata prima del path
-assert RP._riga_scritta(scrive("casa", path="/home/agente/workspace/memoria/logRiepilogo.md")) == "\ncasa\n"
-assert RP._riga_scritta("<tool_call>\n<function=write_file>\n<parameter=content>\nsenza path, tagli") == "\nsenza path, tagli"
-assert RP._riga_scritta("<tool_call>\n<function=write_file>\n<parameter=content>\nx\n</parameter>\n</function>") is None, \
-    "chiamata intera senza path presa per buona"
-for sbagliata in (scrive("x", path="/workspace/altro.md"), scrive("x", funzione="memorinvolontaria"), "solo testo"):
-    st0 = RP._riepilogo_carica()
-    risp = C._chiedi
-    C._chiedi = lambda p, x, s_=sbagliata: {"content": s_} if p == "/completion" and x["n_predict"] == 220 else risp(p, x)
-    assert RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!") == (False, "scartato"), sbagliata
-    C._chiedi = risp
-    assert RP._riepilogo_carica() == st0 and "scartato" in diario[-1]["riepilogo"], sbagliata
 dopo = FISSO + INTEST + "\nn1\nun saluto → ciao\n\n"
-tpl = chiesti[2][1]
+tpl = chiesti[0][1]
 assert tpl["tools"] == [STRUMENTO] and tpl["messages"][0]["content"] == dopo + SEP + "Conversation started: lunedi"
-assert chiesti[3][1] == {"prompt": "<|im_start|>system\nTOOLS\n" + dopo, "n_predict": 1, "cache_prompt": True,
+assert chiesti[1][1] == {"prompt": "<|im_start|>system\nTOOLS\n" + dopo, "n_predict": 1, "cache_prompt": True,
                          "checkpoint_tag": "riepilogo"}, \
     "il prefill del riepilogo si taglia subito prima della riga ══"
 assert S._cw[0] == "chat"
@@ -456,49 +437,11 @@ assert passi == [], "con la chat nello slot e senza riepilogo.kv non si tocca lo
 assert RP._riepilogo_carica()["blocco"] == ["a", "b"], "doppio switch senza righe nuove: il blocco promosso e' sparito"
 
 # BLOCCO B (PIANO-RIEPILOGO-KV.md 3.5, K4 K10 K14 K15 K18, l'utente 10/11): avviso dei 90k, [cwswitch], switch a 100k
-assert RP.AVVISO_90K == (
-    "[avviso di spazio: la conversazione ha superato i 90mila token e la finestra si sta riempiendo. A 100mila "
-    "passerò da sola a una conversazione nuova, che riparte dal mio riepilogo. Se voglio farlo prima, scrivo "
-    "[cwswitch] in coda al riepilogo.]"), "avviso dei 90k diverso da quello approvato (K10)"
-assert S.SOGLIA_AVVISO == 90_000 and S.SOGLIA_CW == 100_000
+assert S.SOGLIA_CW == 100_000
 RP.DORMI_FLAG = R.Path(tempfile.mkdtemp()) / ".dormi-richiesto"   # quello vero spegne l'agente (agente-dormi.path)
 RP.SWITCH_IN_CORSO = RP.DORMI_FLAG.with_name(".switch-in-corso")
-risposta_sam = ["un saluto"]
-chiedi_base = chiedi
-
-
-def chiedi(path, payload, rompi=None):
-    r = chiedi_base(path, payload, rompi)
-    return {"content": scrive(risposta_sam[0])} if path == "/completion" and payload["n_predict"] == 220 else r
-
-
-C._chiedi = chiedi
-
-
-def generato():
-    return next(p for pa, p in chiesti if pa == "/completion" and p["n_predict"] == 220)["prompt"]
-
-
-def coda_istruzione(avviso):
-    return ("<|im_start|>user\n" + (RP.AVVISO_90K + "\n\n" if avviso else "") + RP.ISTRUZIONE_RIEPILOGO
-            + RP._testo_skill_compressione() + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
-
-
-RP._riepilogo_salva({"blocco": [], "nuovi": []})
-for tok, avviso in ((50_000, False), (90_000, False), (90_001, True), (100_000, True), (100_001, False)):
-    chiesti.clear()
-    S._tok_cw["chat"] = tok
-    assert RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!") == (False, "ok")
-    assert generato().endswith(coda_istruzione(avviso)), (tok, generato()[-400:])
-# [cwswitch] con l'avviso: tolta dalla riga, switch chiesto; senza avviso non vale
-RP._riepilogo_salva({"blocco": [], "nuovi": []})
-S._tok_cw["chat"] = 95_000
-risposta_sam[0] = "ci salutiamo  [CWSwitch] "
-assert RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!") == (True, "ok")
-assert RP._riepilogo_carica()["nuovi"] == ["ci salutiamo"], RP._riepilogo_carica()
-S._tok_cw["chat"] = 50_000
-assert RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!") == (False, "ok"), "[cwswitch] senza avviso"
 risposta_sam[0] = "un saluto"
+chiedi_base = chiedi
 
 # lo switch: a fine turno dell'utente, dopo il riepilogo qualunque sia l'esito (K18), mai dopo un tool, mai a chat in volo
 fine = {"testo": "ciao l'utente", "ragionamento": "", "finish": "stop", "tool_calls": False, "chat": True}
@@ -551,7 +494,7 @@ assert "riepilogo fallito" in diario[-1]["cw"], diario[-1]
 RP._riassumi = riassumi_vero
 RP.RIEPILOGO_PROMUOVI.write_text(""); RP._promuovi(); S._tok_cw["chat"] = 105_000
 S._chat_in_volo[0] = 1
-RP._riassumi = lambda *a: (False, "ok")   # 3.5.3: il riepilogo vero aspetterebbe la fine della risposta in volo
+RP._riassumi = lambda *a: "ok"   # 3.5.3: il riepilogo vero aspetterebbe la fine della risposta in volo
 RP._fine_chat(corpo_utente, fine, None)
 assert not switch_fatto(), "switch con una risposta della chat in volo (revisione blocco B, punto 4)"
 RP._riassumi = riassumi_vero
@@ -559,6 +502,51 @@ S._chat_in_volo[0] = 0
 S._tok_cw["chat"] = 50_000
 RP._fine_chat(corpo_utente, fine, None)
 assert switch_fatto(), "lo switch rimandato non e' partito alla fine della risposta in volo"
+
+# D9 (l'utente 30/11, piano syncache): l'avviso di spazio e' una riga dei metadati della chat col conto alla rovescia;
+# compare quando i messaggi stimati prima di 100k scendono a 10, cala di 1 a ogni turno, a 0 switch automatico;
+# [cwswitch] nella risposta dell'agente vale col conto acceso; la promozione azzera il conto
+AVVISO = "cw quasi piena, restano 10 messaggi, consigliato [cwswitch]"
+RP.RIEPILOGO_PROMUOVI.write_text(""); RP._promuovi()
+assert S._conto_cw == {"inizio": None, "turni": 0, "n": None}, S._conto_cw
+for tok in (70_000, 72_000, 74_000, 76_000, 78_000):   # 2.000 token a scambio: 14, 13, 12, 11 messaggi stimati
+    S._tok_cw["chat"] = tok
+    RP._fine_chat(corpo_utente, fine, None)
+    assert S._conto_cw["n"] is None and AVVISO not in MD._righe_metadati("ORA", "chat"), (tok, S._conto_cw)
+S._tok_cw["chat"] = 80_000
+RP._fine_chat(corpo_utente, fine, None)
+assert S._conto_cw["n"] == 10 and not switch_fatto(), S._conto_cw
+righe_md = MD._righe_metadati("ORA", "chat")
+assert righe_md[-2:] == [AVVISO, "ORA"], righe_md
+assert AVVISO not in MD._righe_metadati("ORA", "pensatoio"), "l'avviso della chat nel pensatoio"
+for k in range(9, 0, -1):
+    S._tok_cw["chat"] = 80_000   # il conto non si ricalcola sui token
+    RP._fine_chat(corpo_utente, fine, None)
+    assert S._conto_cw["n"] == k and not switch_fatto(), (k, S._conto_cw)
+assert MD._righe_metadati("ORA", "chat")[-2] == "cw quasi piena, restano 1 messaggi, consigliato [cwswitch]"
+RP._fine_chat(corpo_utente, fine, None)
+assert switch_fatto() and "conto alla rovescia" in diario[-1]["cw"], diario[-1]
+RP._fine_chat(corpo_utente, fine, None)   # revisione G3: a 0 il conto si ferma (mai "restano -1")
+assert S._conto_cw["n"] == 0 and MD._righe_metadati("ORA", "chat")[-2].startswith("cw quasi piena, restano 0 "), S._conto_cw
+RP.RIEPILOGO_PROMUOVI.write_text(""); RP._promuovi()
+assert S._conto_cw["n"] is None and AVVISO not in MD._righe_metadati("ORA", "chat")
+# [cwswitch] nella risposta dell'agente: vale solo col conto acceso; dalla riga del riepilogo si toglie
+S._tok_cw["chat"] = 50_000
+RP._fine_chat(corpo_utente, {**fine, "testo": "ci vediamo [cwswitch]"}, None)
+assert not switch_fatto(), "[cwswitch] senza avviso"
+S._conto_cw["n"] = 5
+risposta_sam[0] = "ci vediamo [CWSwitch]"
+RP._fine_chat(corpo_utente, {**fine, "testo": "ci vediamo [CWSwitch]"}, None)
+assert switch_fatto() and "[cwswitch]" in diario[-1]["cw"], diario[-1]
+# revisione G3: l'agente che ricopia in fondo la riga dei metadati (con [cwswitch] dentro) non chiede lo switch
+RP.RIEPILOGO_PROMUOVI.write_text(""); RP._promuovi()
+S._conto_cw["n"] = 5
+RP._fine_chat(corpo_utente, {**fine, "testo": "ci vediamo\n\ncw quasi piena, restano 5 messaggi, consigliato [cwswitch]"}, None)
+assert not switch_fatto(), "switch dalla riga dei metadati ricopiata dall'agente"
+assert C._senza_imitati("ciao\n[/pensatoio]\ncw quasi piena, restano 5 messaggi, consigliato [cwswitch]") == "ciao"
+assert RP._riepilogo_carica()["nuovi"][-1] == "ci vediamo", RP._riepilogo_carica()
+risposta_sam[0] = "un saluto"
+RP.RIEPILOGO_PROMUOVI.write_text(""); RP._promuovi()
 RP.RIEPILOGO_PROMUOVI.write_text(""); RP._promuovi()
 S._tok_cw["chat"] = 50_000
 RP._fine_chat(corpo_utente, fine, None)
@@ -578,14 +566,47 @@ CA._typing = lambda: False
 S._chat_calda[0] = orologio[0] - 2 * CA.AFK_S
 for fl, primo, atteso in (("chat", "[utente] ciao", None),
                           ("pensatoio", "[IMPORTANT: skill blocco-appunti] pensa",
-                           "[avviso di spazio: questo flusso di pensiero ha superato i 100mila token e la finestra si "
+                           "[avviso di spazio: questo flusso di pensiero ha superato gli 85mila token e la finestra si "
                            "sta riempiendo: tutto rallenta. È il momento di tirare le fila e chiudere il pensiero.]")):
-    S._tok_cw[fl], S._avvisato_cw[fl] = 120_000, False
+    S._tok_cw[fl], S._avvisato_cw[fl] = 88_000, 0   # fra 85k e 90k (R39)
     f = Finto()
     R.Proxy._post_chat(f, json.dumps({"messages": [m("user", primo)]}).encode(), True, fl)
     coda = f.inoltrato["messages"][-1]["content"]
     assert ("avviso di spazio" in coda) == bool(atteso) and (not atteso or coda.endswith(atteso)), (fl, coda)
+# l'utente 10/12 (CW ridotta a 100k): l'avviso del pensatoio scatta oltre 85.000 token
+for tok, dato in ((85_000, False), (85_001, True)):
+    S._tok_cw["pensatoio"], S._avvisato_cw["pensatoio"] = tok, False
+    f = Finto()
+    R.Proxy._post_chat(f, json.dumps({"messages": [m("user", "[IMPORTANT: skill blocco-appunti] pensa")]}).encode(),
+                       True, "pensatoio")
+    assert ("avviso di spazio" in f.inoltrato["messages"][-1]["content"]) == dato, tok
+# l'utente 10/12 sera (R39): oltre 90.000 secondo avviso [...], una volta; con la risposta di un
+# tool in fondo gli avvisi vanno PRIMA della risposta del tool
+AV2 = "tra 10000 token finisco lo spazio per conservare questa riflessione"
+pens = lambda: json.dumps({"messages": [m("user", "[IMPORTANT: skill blocco-appunti] pensa")]}).encode()
+S._tok_cw["pensatoio"], S._avvisato_cw["pensatoio"] = 90_000, 1      # primo gia' dato, a 90.000 niente
+f = Finto(); R.Proxy._post_chat(f, pens(), True, "pensatoio")
+assert "avviso di spazio" not in f.inoltrato["messages"][-1]["content"] and AV2 not in f.inoltrato["messages"][-1]["content"]
+S._tok_cw["pensatoio"] = 90_001
+f = Finto(); R.Proxy._post_chat(f, pens(), True, "pensatoio")
+assert f.inoltrato["messages"][-1]["content"].endswith("\n\n" + AV2), f.inoltrato["messages"][-1]["content"]
+f = Finto(); R.Proxy._post_chat(f, pens(), True, "pensatoio")          # una volta sola
+assert AV2 not in f.inoltrato["messages"][-1]["content"]
+S._tok_cw["pensatoio"], S._avvisato_cw["pensatoio"] = 95_000, 0      # salto da sotto 85k: solo il secondo
+f = Finto(); R.Proxy._post_chat(f, pens(), True, "pensatoio")
+c = f.inoltrato["messages"][-1]["content"]
+assert AV2 in c and "avviso di spazio" not in c, c
+for tok, atteso in ((85_001, "[avviso di spazio:"), (90_001, AV2)):     # risposta di un tool: avviso in testa
+    S._tok_cw["pensatoio"], S._avvisato_cw["pensatoio"] = tok, 0
+    cr = {"messages": [m("user", "[IMPORTANT: skill blocco-appunti] pensa"),
+                          {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function",
+                           "function": {"name": "read_file", "arguments": "{}"}}]},
+                          {"role": "tool", "tool_call_id": "t1", "content": "RISPOSTA DEL TOOL"}]}
+    f = Finto(); R.Proxy._post_chat(f, json.dumps(cr).encode(), True, "pensatoio")
+    c = f.inoltrato["messages"][-1]["content"]
+    assert c.startswith(atteso) and c.endswith("\n\nRISPOSTA DEL TOOL"), c
 S._tok_cw.update(chat=0, pensatoio=0)
+S._avvisato_cw.update(chat=0, pensatoio=0)
 
 # 24/10: stato dell'agente nel nome della chat. La fase va in R.FASE: legge, pensa, scrive, tool, vuoto = ferma
 B.FASE = str(R.Path(tempfile.mkdtemp()) / "fase")
@@ -605,6 +626,7 @@ assert fase() == "tool", "un chunk rotto ha cambiato la fase"
 es["chat"] = False
 R._tee_sse(b"", sse({"content": "x"}), None, es)
 assert fase() == "tool", "una richiesta che non e' della chat ha cambiato la fase"
+
 
 # BLOCCO A (PIANO-RIEPILOGO-KV.md 3.5, M1-M4 K5 K6, l'utente 10/11): blocco metadati in coda all'ultima risposta dell'agente
 MD.ORE = R.Path(tempfile.mkdtemp()) / "ore-messaggi.json"
@@ -697,11 +719,19 @@ assert M._dentro_alux_qlux(dentro) and not M._dentro_alux_qlux(dentro + [m("assi
 assert not M._dentro_alux_qlux([m("user", "[utente] ciao")])
 consegne_prima, lux_prima_d2 = [], M._lux_consegna
 M._lux_consegna = lambda testo, esclusi, emozione=None, coda=None, numero=None: consegne_prima.append(testo) or {}
-M._ultima_lettura[0] = ""   # come dopo un riavvio del riflesso: il freno della lettura non c'e'
+M._ultima_lettura.clear()   # come dopo un riavvio del riflesso: il freno della lettura non c'e'
 M.memoria(corpo(dentro), "chat")
 assert not consegne_prima, "D2: consegna durante alux"
 M.memoria(corpo([m("user", "[utente] un messaggio nuovo sul vento")]), "chat")
 assert len(consegne_prima) == 1, "D2: dopo la chiamata il riflesso consegna di nuovo"
+# 4g.2 (l'utente 13/12, PIANO-LETTURA-PER-FLUSSO): il freno della lettura e' per flusso; una richiesta del pensatoio
+# in mezzo non riapre la consegna sullo stesso messaggio della chat
+consegne_prima.clear()
+x = corpo([m("user", "[utente] il faro sul molo")])
+M.memoria(x, "chat")
+M.memoria(corpo([m("user", "[IMPORTANT: cron] pensa al mare")]), "pensatoio")
+M.memoria(x, "chat")
+assert len(consegne_prima) == 2, f"4g.2: consegne {len(consegne_prima)}, attese 2 (chat X, pensatoio, non di nuovo X)"
 M._lux_consegna = lux_prima_d2
 fuori = {}
 M._sam_accesa = lambda *a: False
@@ -765,7 +795,7 @@ def chiedi2(path, payload, rompi=None):
 
 
 C._chiedi = chiedi2
-RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!", "", json.dumps(senza).encode())
+RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!", json.dumps(senza).encode())
 i = passi.index(("restore", "chat.kv"))
 assert passi[i + 1:] == ["anticipo", "/completion"], passi
 tpl = [x for pa, x in chiesti if pa == "/apply-template" and len(x["messages"]) > 2][-1]
@@ -781,7 +811,7 @@ for volo, slot_ok in ((1, True), (0, False)):
     S._chat_in_volo[0] = 0
     CA._slot = lambda az, nome: passi.append((az, nome)) or (nome == "chat.kv" and S._chat_in_volo.__setitem__(0, volo)) \
         or slot_ok or nome != "chat.kv"
-    RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!", "", json.dumps(senza).encode())
+    RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!", json.dumps(senza).encode())
     assert "anticipo" not in passi, (volo, slot_ok, passi)
 S._chat_in_volo[0] = 0
 CA._slot = lambda az, nome: passi.append((az, nome)) or True
@@ -812,7 +842,7 @@ assert passi.count(("save", "riepilogo-base.kv")) == 1, "parte fissa cambiata (t
 # 10/11: il riepilogo non tocca lo slot finche' una richiesta estranea (cron, servizi di Hermes) lo usa
 passi.clear()
 S._altro_in_volo[0] = 1
-assert RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!", scadenza=orologio[0] - 1) == (False, "fallito")
+assert RP._riassumi(json.dumps(inoltrato).encode(), "ciao l'utente!", scadenza=orologio[0] - 1) == "fallito"
 assert passi == [], "riepilogo con una richiesta estranea nello slot"
 dormi_vero = R.time.sleep   # 12/11: le due sostituzioni qui sotto si rimettono subito: time.sleep e' di tutto il processo
 # e la sentinella (thread avviato in testa) lo chiama a ogni giro; lasciata, azzerava _chat_in_volo durante il punto 3b
@@ -857,18 +887,10 @@ S._tok_cw["chat"] = 50_000
 RP._fine_chat(utente_con, fine, None, corpo_utente)
 assert any(p == "/completion" for p, _ in chiesti), "turno dell'utente col blocco in testa: niente riepilogo"
 
-# punto 3a: [cwswitch] vale anche fuori dalla write_file (l'avviso dice "in coda al riepilogo")
-S._tok_cw["chat"] = 95_000
-for gen, atteso in ((scrive("ci vediamo") + "\n[cwswitch]", (True, "ok")), ("niente file [cwswitch]", (True, "scartato"))):
-    C._chiedi = lambda p, x, g=gen: {"content": g} if p == "/completion" and x["n_predict"] == 220 else chiedi_base(p, x)
-    assert RP._riassumi(corpo_utente, "ciao l'utente!") == atteso, gen
-assert RP._riepilogo_carica()["nuovi"][-1] == "ci vediamo", RP._riepilogo_carica()
-C._chiedi = chiedi
-
 # punto 3b: lo switch rimandato (chat in volo) parte alla fine della richiesta dopo, anche se e' il review
 S._tok_cw["chat"] = 105_000
 S._chat_in_volo[0] = 1
-RP._riassumi = lambda *a: (False, "ok")
+RP._riassumi = lambda *a: "ok"
 RP._fine_chat(corpo_utente, fine, None)
 assert not switch_fatto()
 RP._riassumi = riassumi_vero
@@ -899,6 +921,20 @@ FI.CODA_FIRMA = str(R.Path(tempfile.mkdtemp()) / "coda.jsonl")
 FI._accoda_firma("chat", "[utente] a", 1.0, {**fine, "testo": "bene.\n\n[/pensatoio]\n[20:15|10/11/2026]"})
 assert json.loads(R.Path(FI.CODA_FIRMA).read_text().splitlines()[-1])["testo"] == "bene.", R.Path(FI.CODA_FIRMA).read_text()
 assert json.loads(R.Path(FI.CODA_FIRMA).read_text().splitlines()[-1])["flusso"] == "chat"
+FI._accoda_firma("chat", "[utente] a", 1.0, {**fine, "testo": "bene.", "ragionamento": "penso"})
+assert "ragionamento" not in json.loads(R.Path(FI.CODA_FIRMA).read_text().splitlines()[-1]), "senza immagini niente ragionamento"
+# foto col ragionamento (l'utente 13/12 notte): sulla riga dell'agente con immagini il ragionamento del turno, se c'e'
+FI._accoda_firma("chat", "[utente] guarda", 2.0, {**fine, "testo": "la vedo", "ragionamento": " penso \n"}, immagini=["abc"])
+assert json.loads(R.Path(FI.CODA_FIRMA).read_text().splitlines()[-1])["ragionamento"] == "penso"
+# 14/12: il segnaposto di Hermes per le immagini non e' un messaggio dell'utente (6 ricordi "[Image attached ...]")
+FI._accoda_firma("chat", "[utente]\n\n[Image attached at: /x/img_1.png]\n[screenshot]", 4.0, {**fine, "testo": "la vedo"}, immagini=["abc"])
+r = [json.loads(x) for x in R.Path(FI.CODA_FIRMA).read_text().splitlines()[-2:]]
+assert r[-1]["testo"] == "la vedo" and r[-2]["ts"] != 4.0, r
+FI._accoda_firma("chat", "[utente] guarda\n\n[Image attached at: /x/img_1.png] [screenshot]", 5.0, {**fine, "testo": "la vedo"}, immagini=["abc"])
+r = [json.loads(x) for x in R.Path(FI.CODA_FIRMA).read_text().splitlines()[-2:]]
+assert r[0]["ts"] == 5.0 and r[0]["testo"] == "guarda", r
+FI._accoda_firma("chat", "[utente] guarda", 3.0, {**fine, "testo": "la vedo", "ragionamento": "  \n"}, immagini=["abc"])
+assert "ragionamento" not in json.loads(R.Path(FI.CODA_FIRMA).read_text().splitlines()[-1])
 
 # punto 7: in ore-messaggi.json (dato della fase 2) solo i messaggi dell'utente, mai il review o il memory flush
 prima_ore = MD.ORE.read_text()
@@ -966,9 +1002,11 @@ inoltrato_v = {"messages": [{"role": "system", "content": FV + INTEST + "\nr1\n\
 hermes = {"system": FN + CODA_H, "tools": ["alux"]}
 passi.clear(); chiesti.clear()
 S._cw[0] = "chat"
-assert RP._riassumi(json.dumps(inoltrato_v).encode(), "ciao l'utente!", hermes=hermes) == (False, "ok")
-assert chiesti[0][1] == inoltrato_v, "il prompt del riassunto deve partire dal corpo inoltrato esatto"
-assert chiesti[2][1]["messages"][0]["content"] == FN + INTEST + "\nn1\nun saluto\n\n" + CODA_H, chiesti[2][1]
+assert RP._riassumi(json.dumps(inoltrato_v).encode(), "ciao l'utente!", hermes=hermes) == "ok"
+fino = ("<|im_start|>system\nTOOLS\n" + FV + INTEST + "\nr1\n\n").split()   # fase E: dalla fine del blocco, sul prompt reso
+assert sintesi_viste[-1] == ("[utente] ciao", "ciao l'utente!", 50_000 - len(fino)), sintesi_viste[-1]
+assert chiesti[0][1]["tools"] == [STRUMENTO], "il conto dei 50kt rende il prompt coi tools"
+assert chiesti[1][1]["messages"][0]["content"] == FN + INTEST + "\nn1\nun saluto\n\n" + CODA_H, chiesti[1][1]
 assert ("restore", "riepilogo.kv") not in passi and ("save", "riepilogo-base.kv") in passi, passi
 assert RP._fissa_carica()["riepilogo"] == FN
 CA._slot = lambda az, nome: passi.append((az, nome)) or nome != "riepilogo.kv"
@@ -1004,13 +1042,13 @@ assert RP._elenco_hermes(hermes) == ELENCO_N and chiamate[-1] == ["skill_view"]
 passi.clear(); chiesti.clear()
 RP._riassumi(json.dumps(inoltrato_v).encode(), "ciao l'utente!", hermes=hermes, elenco=ELENCO_N)
 assert RP._fissa_carica()["elenco"] == ELENCO_N and RP._fissa_carica()["riepilogo"] == FN
-assert chiesti[2][1]["messages"][0]["content"].startswith(FN + INTEST), chiesti[2][1]
+assert chiesti[0][1]["messages"][0]["content"].startswith(FN + INTEST), chiesti[0][1]
 RP._riepilogo_salva({"blocco": [], "nuovi": ["x"] * 20})
 n = len(chiamate)
 assert RP._elenco_hermes(hermes) is None and len(chiamate) == n, "da 20 righe in su niente docker exec"
 chiesti.clear()
 RP._riassumi(json.dumps(inoltrato_v).encode(), "ciao l'utente!", hermes=hermes)
-assert chiesti[2][1]["messages"][0]["content"].startswith(FN + INTEST), "riga 21: l'elenco adottato deve restare"
+assert chiesti[0][1]["messages"][0]["content"].startswith(FN + INTEST), "riga 21: l'elenco adottato deve restare"
 RP._fissa_salva({"chat": None, "riepilogo": None, "elenco": None})
 RP._riepilogo_salva({"blocco": [], "nuovi": []})
 RP._elenco_ok[0] = None
@@ -1027,7 +1065,7 @@ assert RP._elenco_hermes(None) is None and len(chiamate) == n
 # _fine_chat: l'elenco di Hermes e il system originale arrivano a _riassumi
 presi = []
 riassumi_vero, elenco_vero = RP._riassumi, RP._elenco_hermes
-RP._riassumi = lambda *a, **k: presi.append(k) or (False, "ok")
+RP._riassumi = lambda *a, **k: presi.append(k) or "ok"
 RP._elenco_hermes = lambda h: ELENCO_N
 S._tok_cw["chat"] = 50_000
 RP._fine_chat(corpo_utente, fine, None, None, hermes)
@@ -1099,11 +1137,11 @@ assert [x[0] if isinstance(x, tuple) else x for x in passi] == ["/apply-template
 assert passi[0][1] == corpo_v and not passi[0][2], passi[0]
 assert passi[1][1] == {"prompt": "PROMPT", "n_predict": 1, "cache_prompt": True} and not passi[1][2], "prefill col vettore"
 assert passi[2][1] == {"layers": V, "relative": True}
-assert arrivati[-1] == {**corpo_v, "reasoning_control": True, "cvec_solo_ragionamento": True}, arrivati[-1]
+assert arrivati[-1] == {**corpo_v, "reasoning_control": True, "cvec_solo_ragionamento": True, "id_slot": 0}, arrivati[-1]
 assert chiuso[-1] and not S._vettore_lock.locked(), "il lucchetto va tenuto per tutto lo stream e lasciato dopo"
 passi.clear()
 proxy()._inoltra(json.dumps(corpo_v).encode(), "chat")
-assert not passi and arrivati[-1] == corpo_v, "senza vettore il corpo passa com'era"
+assert not passi and arrivati[-1] == {**corpo_v, "id_slot": 0}, "senza vettore il corpo passa com'era (nello slot 0)"
 assert not chiuso[-1], "senza vettore il lucchetto non si tiene durante lo stream"
 S._cw[0] = "chat"
 proxy()._inoltra(json.dumps(corpo_v).encode(), "pensatoio", ("paura", 0.04, V))
