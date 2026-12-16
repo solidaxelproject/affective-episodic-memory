@@ -441,6 +441,9 @@ assert all(ricordi()[n]["fonte"] == "abitudine" for n in ab)
 sentinella(30)   # nessuna scrittura persa: ogni nodo e' nel Lux
 
 # ---------- 13. recupero notturno ----------
+# 16/12 (PIANO-SEGNAPOSTO-NOTTURNA): pulisci toglie il segnaposto delle immagini come il riflesso
+assert FS.T.pulisci("[Image attached at: /x/img_1.png]\n[screenshot]") is None
+assert FS.T.pulisci("[Image attached at: /x/img_1.png]\n[screenshot]\nguarda che bello") == "guarda che bello"
 print("13. recupera: solo i mancanti, uscita 1 a servizio fermo, niente due volte", flush=True)
 proc.kill()
 proc.wait()
@@ -460,7 +463,9 @@ with open(J, "w") as fh:
               voce(t13 + 12, "B6dodici forzato Z=0.1"),   # gia' passato
               voce(t13 + 14, "B6forzato pendente Z=0.1"),                # gia' in coda
               voce(t13 + 16, f"B6uno forte e felice Z={FORTE - 1.1:.2f}"),   # 09/11: la stessa del punto 1-4   # come un messaggio di 9 giorni fa: non e' un doppione
-              voce(t13 + 20, "💭 **Reasoning:**\n```\npensieri\n```")]:   # vuoto dopo pulisci
+              voce(t13 + 20, "💭 **Reasoning:**\n```\npensieri\n```"),   # vuoto dopo pulisci
+              voce(t13 + 22, "[Image attached at: /home/agente/.hermes/cache/images/img_1.png]\n[screenshot]",
+                   autore="@utente:localhost")]:   # 16/12: il segnaposto delle immagini non si firma dalla notte
         fh.write(json.dumps(m, ensure_ascii=False) + "\n")
 FS.FERMA_MAX = 2
 assert FS.recupera(J) == 1
@@ -506,6 +511,13 @@ assert abs(f["fear"] - FORTE_A / 2) < 0.01 and f["sadness"] < 0 and dom == FS.me
 assert FS.firma_dallo_stato({"joy": -0.1, "fear": -0.5}) is None   # niente di positivo: si legge il testo
 g, sal_g, _ = FS.da_forte({**{a: -0.5 for a in ASSI}, "joy": 0.1})   # firma debole del testo, riscalata
 assert abs(sal_g - FORTE_A) < 0.01 and min(g.values()) >= -FORTE_A - 0.001, min(g.values())
+# 16/12 (PIANO-DOMINANTE-VALENZA Task 3): la dominante si sceglie sulla firma che arriva, prima della riscalatura al forte
+assert FS.da_forte({**{a: 0.0 for a in ASSI}, "terror": 1.32, "joy": 1.21, "rage": 1.10})[2] == "joy"
+# dallo stato (scala dell'omeostato, piu' stretta): la dominante sugli z dello stato fra i suoi assi (16/12)
+st = {a: 0.1 for a in ASSI}
+st.update(sadness=0.5, joy=0.45)
+# sulla scala grezza la gioia vincerebbe (bonus pieno ai positivi); sugli z dello stato la tristezza e' forte e resta
+assert FS.memoria.dominante(st) == "joy" and FS.firma_dallo_stato(st)[2] == "sadness", FS.firma_dallo_stato(st)[2]
 
 
 def lettura(contesto, testo):   # il ricordo con lo stato non legge il testo; quello senza si', con la firma finta

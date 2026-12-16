@@ -42,6 +42,7 @@ import riflesso_memoria as M
 import riflesso_cache as CA
 import riflesso_immagini as IM
 import riflesso_riepilogo as RP
+import riflesso_taratura as TA   # 1.28.0 (l'utente 16/12, D7 di PIANO-1.28-RESCORLA-WAGNER): taratura notturna della soglia
 
 PORTA = 8091
 
@@ -116,6 +117,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         """revisione 11/11: col vettore del ricordo acceso _vettore_lock resta preso fino a fine stream, cosi' nessun
         altro inoltro (cron, review di Hermes) lo spegne a meta' ragionamento o prende lo slot col vettore dell'agente"""
         watchdog = None
+        self._turno = (body, None)   # 1.28.0 (D7): prima del vettore, come lo rifa' la taratura; il vettore se si accende
         if flusso is not None:
             S._vettore_lock.acquire()   # issue #3 punto A: mai dentro un prefill colorato
             try:
@@ -126,6 +128,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                     if vettore and not (flusso == "pensatoio" and S._cw[0] != flusso):
                         try:
                             body, watchdog = VT._accendi_ricordo(body, vettore)
+                            self._turno = (self._turno[0], vettore)
                         except Exception as e:
                             VT.calma()
                             C._diario({"vettore": f"non acceso: {e}"})   # mai bloccare la parola dell'agente
@@ -260,6 +263,30 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def _taratura(self, body):
+        """1.28.0 (D7): {"n": 8} -> {"arrivo", "risposte"}; 404 senza turno, 409 con lo slot occupato"""
+        if self.client_address[0] != "127.0.0.1":
+            self.send_error(403)
+            return
+        try:
+            r = TA.rigenera(int(json.loads(body or b"{}").get("n", 8)))
+        except TA.Occupato as e:
+            self.send_error(409, str(e))
+            return
+        except Exception as e:
+            C._diario({"taratura": f"fallita: {e}"})
+            self.send_error(500, str(e)[:200])
+            return
+        if r is None:
+            self.send_error(404, "nessun turno della chat da rigenerare")
+            return
+        b = json.dumps(r, ensure_ascii=False).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
     def _memoria(self, body, flusso=None, righe=None, fuori=None):
         return M.memoria(body, flusso, righe, fuori)
 
@@ -268,6 +295,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self._altro = False
         self._siti = ()   # 1.24.0: i siti letti nel turno, per la riga dell'agente nella coda di firma
         self._immagini = []   # 1.27.0: le immagini del turno, per la riga dell'agente nella coda di firma
+        self._turno = (None, None)   # 1.28.0 (D7): corpo inoltrato senza vettore e vettore, per la taratura
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/memorinvolontaria":   # 09/11: il plugin di Hermes, mai inoltrato al 35B
             self._ricordo(body)
@@ -277,6 +305,9 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/memoria-b":   # step d (12/11): la notturna, solo dal PC (mai dal container dell'agente)
             self._memoria_b()
+            return
+        if self.path == "/taratura":   # 1.28.0 (D7): la notturna, solo dal PC
+            self._taratura(body)
             return
         arrivo, ultimo = time.time(), None   # B6: il messaggio dell'utente prima di ora e coda
         S._ultima_richiesta[0] = arrivo   # 14/11: la quiete per la copia su disco delle cache
@@ -335,14 +366,16 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 RVE._leggi_risposta(flusso, ultimo, self._esito)
             except Exception as e:
                 C._diario({"via emotiva": f"risposta non letta: {e}"})
+            try:
+                TA.salva(flusso, ultimo, self._esito, *self._turno, arrivo)
+            except Exception as e:
+                C._diario({"taratura": f"turno non salvato: {e}"})   # mai toccare la parola dell'agente
 
     def _post_chat(self, body, chat, flusso):
         ora = None
         if chat:
             try:
                 d = json.loads(body)
-                MD._togli_imitati(d.get("messages", []))
-                body = json.dumps(d).encode()
                 ora = MD._ora_arrivo(d.get("messages", []), flusso == "chat")   # l'arrivo vero
             except Exception as e:
                 C._diario({"metadati": f"ora non letta: {e}"})

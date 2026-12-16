@@ -38,3 +38,30 @@ assert memoria.dominante({"outrage": 3.0, "joy": 1.0, "fear": 2.0}) == "fear"
 assert memoria.dominante({"boredom": 0.2, "annoyance": 0.9}) == "anger"
 
 print("test_dominante: TUTTO VERDE")
+
+# 16/12 (l'utente, PIANO-DOMINANTE-VALENZA): prima il segno, poi l'emozione
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lux_base as B  # noqa: E402
+assert set(memoria.POSITIVE) == set(B.POSITIVE) and set(memoria.NEUTRE) == set(B.NEUTRE)   # D1: una divisione sola
+assert {"surprise", "amazement"} <= memoria.NEUTRE   # D1 (16/12)
+assert abs(memoria.E_MAX[14] - 1.703) < 0.002 and abs(memoria.E_MAX[22] - 1.910) < 0.002
+# tranquillo: terrore 1,32 e gioia 1,21 (il caso vero del 15/12) -> gioia
+assert memoria.asse_dominante({"terror": 1.32, "joy": 1.21, "rage": 1.10, "vigilance": 0.2}) == "joy"
+assert memoria.dominante({"terror": 1.32, "joy": 1.21, "rage": 1.10}) == "joy"
+# negativa forte (oltre ALTA) con positiva vicina -> resta negativa
+assert memoria.asse_dominante({"rage": 2.9, "delight": 2.8}) == "rage"
+# malinconia sopra serenita' a bassa intensita' -> serenita'
+assert memoria.dominante({"pensiveness": 1.86, "serenity": 1.80}) == "serenity"
+# negativa netta a bassa intensita' resta negativa
+assert memoria.dominante({"sadness": 1.8, "joy": 0.9}) == "sadness"
+# la neutra piu' alta resta candidata nel segno vincente
+assert memoria.asse_dominante({"vigilance": 1.9, "joy": 1.5, "fear": 1.6}) == "vigilance"
+# BASSA e ALTA = soglia e soglia + forte_delta delle statistiche in servizio (Qwen4)
+import json  # noqa: E402
+import subprocess  # noqa: E402
+s = json.loads(subprocess.run(["/data/jspace/venv/bin/python", "-c", "import torch, json; s = torch.load("
+                              "'/data/memoria-episodica-affettiva/stats-firma-se-qwen4.pt', weights_only=False); "
+                              "print(json.dumps([s['soglia'], s['forte_delta']]))"],
+                             capture_output=True, text=True, check=True).stdout)   # il venv del Lux non ha torch
+assert abs(memoria.BASSA - s[0]) < 0.001 and abs(memoria.ALTA - s[0] - s[1]) < 0.001
+print("dominante a due tempi: ok")

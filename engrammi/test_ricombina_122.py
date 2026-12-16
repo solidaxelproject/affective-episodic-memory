@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Lux 1.22.0 (PIANO-INTERFASE-23-TRATTI.md): ricombinazione mnemonica. Sul Lux vero in sola lettura.
 Uso: cd engrammi && /data/venv-spacy/bin/python test_ricombina_122.py"""
-import lux_engrammi as X
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import memoria  # noqa: E402,F401  (16/12: dal repo del file, anche worktree, prima che lux_base metta master in testa)
+import lux_engrammi as X  # noqa: E402
 
 L = X.Lux()
 L.salva_stato = lambda: None
@@ -48,6 +52,7 @@ L.S[:], L.U[:] = S0, U0
 print("3 rinforzo per archi: ok", flush=True)
 
 # 4. ricombina
+assert X.TRATTI_MAX == 3, "l'utente 16/12 (PIANO-TRATTI-3): al massimo 3 ricordi per consegna"
 t = "Ciao l'agente, oggi ho pensato alla casa al mare"
 r = L.ricombina(t, numero=3, oggi=100.0, ora=1.8e9)
 assert r is not None
@@ -63,6 +68,8 @@ assert (r["impronta"] is None) == (r["dominante"] is None)
 if r["impronta"]:
     tr = np.load(X.TRADUZIONE_L29, allow_pickle=True)
     assert set(r["impronta"]) == {str(a) for a in tr["assi"]} and all(np.isfinite(v) for v in r["impronta"].values())
+    # 16/12 (PIANO-DOMINANTE-VALENZA, D4): la dominante e' la regola a due tempi sull'impronta
+    assert r["dominante"] == memoria.dominante(r["impronta"]), (r["dominante"], memoria.dominante(r["impronta"]))
 # esclusi: mai un ricordo gia' consegnato
 r2 = L.ricombina(t, oggi=100.0, ora=1.8e9, esclusi=r["codici"])
 assert r2 is None or not set(r2["nid"]) & set(r["nid"])

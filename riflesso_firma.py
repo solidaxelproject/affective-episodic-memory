@@ -30,7 +30,7 @@ def _accoda_firma(flusso, ultimo, arrivo, esito, siti=(), immagini=()):
     messaggio dell'utente fatto solo di immagine non ha riga, la risposta si"""
     if not esito or esito.get("finish") != "stop" or esito.get("tool_calls"):
         return
-    risposta = C._senza_imitati(esito.get("testo") or "").strip()
+    risposta = (esito.get("testo") or "").strip()
     righe, da = [], {}
     if flusso == "chat":
         m = C._HANDLE.match(ultimo.strip()) if isinstance(ultimo, str) else None

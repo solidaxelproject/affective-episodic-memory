@@ -21,7 +21,7 @@ flowchart LR
     W1_06["W1.06 riflesso_firma"]
     W1_07["W1.07 riflesso_fonte<br/>ripieghi 1<br/>assorbe 2"]
     W1_08["W1.08 riflesso_immagini<br/>assorbe 3"]
-    W1_09["W1.09 riflesso_memoria<br/>ripieghi 3<br/>assorbe 2"]
+    W1_09["W1.09 riflesso_memoria<br/>ripieghi 4<br/>assorbe 3"]
     W1_10["W1.10 riflesso_via_emotiva<br/>ripieghi 1<br/>assorbe 3"]
     W1_11["W1.11 riflesso_vettore<br/>ripieghi 1<br/>assorbe 2"]
     W1_12["W1.12 riflesso_riepilogo<br/>ripieghi 5<br/>assorbe 11"]
@@ -32,6 +32,7 @@ flowchart LR
     W1_16["W1.16 ponte<br/>ripieghi 1"]
     W1_17{{"W1.17 matrix"}}
     class W1_17 scatola
+    W1_18["W1.18 profilo"]
     W1_19["W1.19 steering<br/>ripieghi 1"]
     D20[("D20 diario-riflessi.jsonl")]
     class D20 dati
@@ -43,6 +44,8 @@ flowchart LR
     class D54 dati
     D56[("D56 emo-cvec-v2.npz")]
     class D56 dati
+    D58[("D58 profili")]
+    class D58 dati
     D60[("D60 consegne-memorinvolontaria.json")]
     class D60 dati
     D61[("D61 ore-messaggi.json")]
@@ -73,9 +76,13 @@ flowchart LR
     class L_W3 collegamento
     L_W4>"-> W4 Richiamo nel Lux"]
     class L_W4 collegamento
+    W1_16 --> W1_18
     W1_16 -.->|"ripiego"| W1_05
     W1_16 -.->|"ripiego"| W1_11
     W1_16 -->|"http"| W1_15
+    W1_18 -.->|"rilancia"| W1_16
+    W1_18 -.->|"rilancia"| W1_11
+    W1_18 -.->|"rilancia"| W1_14
     W1_01 --> W1_03
     W1_01 --> W1_04
     W1_01 --> W1_05
@@ -96,7 +103,6 @@ flowchart LR
     W1_04 -->|"http"| W1_17
     W1_05 --> W1_16
     W1_05 --> W1_08
-    W1_06 --> W1_05
     W1_06 --> W1_08
     W1_07 --> W1_08
     W1_08 --> W1_05
@@ -122,6 +128,7 @@ flowchart LR
     W1_12 --> W1_11
     W1_12 -->|"http"| W1_15
     W1_11 --> W1_16
+    W1_11 --> W1_18
     W1_11 --> W1_05
     W1_11 -.->|"ripiego"| W1_09
     W1_11 --> W1_19
@@ -133,12 +140,14 @@ flowchart LR
     W1_10 --> W1_13
     W1_10 --> W1_14
     W1_14 --> W1_16
+    W1_14 --> W1_18
     W1_14 -->|"http"| W1_15
     W1_02 --> W1_01
     W1_04 --> D50
     W1_05 --> D20
     D54 -.-> W1_05
     W1_09 --> D60
+    D20 -.-> W1_09
     W1_11 --> D20
     W1_12 --> D45
     W1_12 --> D63
@@ -153,18 +162,22 @@ flowchart LR
     W1_14 --> D80
     W1_14 --> D81
     D56 -.-> W1_16
+    D58 -.-> W1_18
     D77 -.-> W1_19
     W1_02 --> L_W3
     W1_09 --> L_W4
     W1_11 --> L_W4
-    linkStyle 0 stroke:#e44,stroke-width:2px
     linkStyle 1 stroke:#e44,stroke-width:2px
-    linkStyle 15 stroke:#e44,stroke-width:2px
-    linkStyle 18 stroke:#e44,stroke-width:2px
-    linkStyle 39 stroke:#e44,stroke-width:2px
-    linkStyle 41 stroke:#e44,stroke-width:2px
-    linkStyle 50 stroke:#e44,stroke-width:2px
-    linkStyle 56 stroke:#e44,stroke-width:2px
+    linkStyle 2 stroke:#e44,stroke-width:2px
+    linkStyle 4 stroke:#e44,stroke-width:2px
+    linkStyle 5 stroke:#e44,stroke-width:2px
+    linkStyle 6 stroke:#e44,stroke-width:2px
+    linkStyle 19 stroke:#e44,stroke-width:2px
+    linkStyle 22 stroke:#e44,stroke-width:2px
+    linkStyle 42 stroke:#e44,stroke-width:2px
+    linkStyle 44 stroke:#e44,stroke-width:2px
+    linkStyle 54 stroke:#e44,stroke-width:2px
+    linkStyle 60 stroke:#e44,stroke-width:2px
 ```
 
 ## W2 Pensatoio
@@ -247,6 +260,7 @@ flowchart LR
     W4_08{{"W4.08 embedder"}}
     class W4_08 scatola
     W4_09["W4.09 salienza"]
+    W4_10["W4.10 memoria"]
     D1[("D1 lux:archi")]
     class D1 dati
     D2[("D2 lux:archi_fra_ricordi")]
@@ -294,6 +308,7 @@ flowchart LR
     W4_03 --> W4_05
     W4_03 --> W4_06
     W4_03 --> W4_02
+    W4_03 --> W4_10
     W4_01 --> W4_04
     W4_01 --> W4_02
     W4_01 --> W4_03
@@ -348,6 +363,7 @@ flowchart LR
     class W5_13 scatola
     W5_14["W5.14 prepara_messaggi"]
     W5_15["W5.15 firma_se"]
+    W5_16["W5.16 profilo"]
     W5_17["W5.17 memoria"]
     W5_18["W5.18 traccia<br/>assorbe 18"]
     D1[("D1 lux:archi")]
@@ -392,12 +408,15 @@ flowchart LR
     class D30 dati
     D32[("D32 coda-firma-rotte.jsonl")]
     class D32 dati
+    D58[("D58 profili")]
+    class D58 dati
     L_W4>"-> W4 Richiamo nel Lux"]
     class L_W4 collegamento
     W5_15 -->|"http"| W5_13
     W5_06 --> W5_15
     W5_06 --> W5_17
     W5_06 --> W5_14
+    W5_06 --> W5_16
     W5_06 -->|"http"| W5_01
     W5_06 --> W5_18
     W5_06 -->|"http"| W5_13
@@ -418,6 +437,7 @@ flowchart LR
     W5_05 --> W5_09
     W5_05 --> W5_08
     W5_05 --> W5_10
+    W5_16 -.->|"rilancia"| W5_06
     W5_01 --> W5_03
     W5_01 --> W5_04
     W5_01 --> W5_05
@@ -455,10 +475,12 @@ flowchart LR
     W5_08 --> D6
     W5_08 --> D7
     W5_08 --> D8
+    D58 -.-> W5_16
     W5_06 --> L_W4
-    linkStyle 7 stroke:#e44,stroke-width:2px
     linkStyle 8 stroke:#e44,stroke-width:2px
-    linkStyle 10 stroke:#e44,stroke-width:2px
+    linkStyle 9 stroke:#e44,stroke-width:2px
+    linkStyle 11 stroke:#e44,stroke-width:2px
+    linkStyle 25 stroke:#e44,stroke-width:2px
 ```
 
 ## W6 Notturna
@@ -470,7 +492,7 @@ flowchart LR
     classDef scatola stroke-dasharray:6 3
     classDef collegamento stroke-dasharray:2 2
     classDef dati stroke-width:1px
-    W6_02["W6.02 riflesso<br/>assorbe 1"]
+    W6_02["W6.02 riflesso<br/>ripieghi 2<br/>assorbe 1"]
     W6_03["W6.03 servizio_lux"]
     W6_09["W6.09 lux_notte<br/>ripieghi 1<br/>assorbe 1"]
     W6_10["W6.10 estrai-matrix<br/>assorbe 1"]
@@ -493,13 +515,15 @@ flowchart LR
     W6_26["W6.26 prepara_messaggi"]
     W6_27{{"W6.27 matrix"}}
     class W6_27 scatola
-    W6_28["W6.28 riflesso_cache<br/>assorbe 1"]
-    W6_29["W6.29 riflesso_vettore<br/>assorbe 1"]
+    W6_28["W6.28 riflesso_cache<br/>ripieghi 1<br/>assorbe 2"]
+    W6_29["W6.29 riflesso_vettore<br/>assorbe 2"]
     W6_30["W6.30 firma_se"]
     W6_32["W6.32 ponte<br/>ripieghi 1"]
+    W6_33["W6.33 profilo"]
     W6_34{{"W6.34 embedder"}}
     class W6_34 scatola
     W6_35["W6.35 traccia<br/>assorbe 18"]
+    W6_38["W6.38 steering<br/>ripieghi 1"]
     D1[("D1 lux:archi")]
     class D1 dati
     D2[("D2 lux:archi_fra_ricordi")]
@@ -544,6 +568,12 @@ flowchart LR
     class D42 dati
     D44[("D44 notturna-web-azioni.log")]
     class D44 dati
+    D54[("D54 vettori-spenti")]
+    class D54 dati
+    D56[("D56 emo-cvec-v2.npz")]
+    class D56 dati
+    D58[("D58 profili")]
+    class D58 dati
     D64[("D64 master.json")]
     class D64 dati
     D65[("D65 memoria-a-sessione.json")]
@@ -554,6 +584,8 @@ flowchart LR
     class D74 dati
     D75[("D75 .ultima-sincronia-richiami")]
     class D75 dati
+    D77[("D77 DOSI-EMOZIONI.md")]
+    class D77 dati
     L_W4>"-> W4 Richiamo nel Lux"]
     class L_W4 collegamento
     L_W5>"-> W5 Nascita di un ricordo"]
@@ -563,6 +595,7 @@ flowchart LR
     W6_11 --> W6_20
     W6_11 --> W6_25
     W6_11 --> W6_26
+    W6_11 --> W6_33
     W6_11 -->|"http"| W6_03
     W6_11 --> W6_35
     W6_11 -->|"http"| W6_17
@@ -584,11 +617,15 @@ flowchart LR
     W6_25 --> W6_14
     W6_25 -->|"http"| W6_03
     W6_25 -->|"http"| W6_34
+    W6_32 --> W6_33
     W6_32 -.->|"ripiego"| W6_23
     W6_32 -.->|"ripiego"| W6_29
     W6_32 -->|"http"| W6_17
+    W6_33 -.->|"rilancia"| W6_11
+    W6_33 -.->|"rilancia"| W6_32
     W6_02 --> W6_23
     W6_02 --> W6_24
+    W6_28 --> W6_23
     W6_28 -->|"http"| W6_17
     W6_23 --> W6_32
     W6_24 -.->|"ripiego"| W6_02
@@ -597,6 +634,7 @@ flowchart LR
     W6_24 --> W6_29
     W6_24 -->|"http"| W6_17
     W6_29 --> W6_32
+    W6_29 --> W6_23
     W6_29 -->|"http"| W6_17
     W6_12 --> W6_22
     W6_12 --> W6_35
@@ -644,21 +682,27 @@ flowchart LR
     D5 -.-> W6_19
     D9 -.-> W6_19
     W6_23 --> D20
+    D54 -.-> W6_23
     W6_24 --> D66
     D64 -.-> W6_24
     D65 -.-> W6_24
     W6_29 --> D20
+    D56 -.-> W6_32
+    D58 -.-> W6_33
+    D77 -.-> W6_38
     W6_11 --> L_W4
     W6_11 --> L_W5
     W6_13 --> L_W4
     W6_25 --> L_W4
-    linkStyle 8 stroke:#e44,stroke-width:2px
     linkStyle 9 stroke:#e44,stroke-width:2px
     linkStyle 10 stroke:#e44,stroke-width:2px
-    linkStyle 12 stroke:#e44,stroke-width:2px
-    linkStyle 26 stroke:#e44,stroke-width:2px
-    linkStyle 27 stroke:#e44,stroke-width:2px
-    linkStyle 33 stroke:#e44,stroke-width:2px
+    linkStyle 11 stroke:#e44,stroke-width:2px
+    linkStyle 13 stroke:#e44,stroke-width:2px
+    linkStyle 28 stroke:#e44,stroke-width:2px
+    linkStyle 29 stroke:#e44,stroke-width:2px
+    linkStyle 31 stroke:#e44,stroke-width:2px
+    linkStyle 32 stroke:#e44,stroke-width:2px
+    linkStyle 38 stroke:#e44,stroke-width:2px
 ```
 
 ## W8 Avvio e spegnimento
@@ -683,8 +727,8 @@ flowchart LR
     class D20 dati
     D54[("D54 vettori-spenti")]
     class D54 dati
-    D62[("D62 pensatoio")]
-    class D62 dati
+    D99[("D99 riflessioni")]
+    class D99 dati
     W8_18 -.->|"ripiego"| W8_17
     W8_18 -->|"http"| W8_12
     W8_14 --> W8_15
@@ -696,7 +740,7 @@ flowchart LR
     W8_17 --> W8_16
     W8_17 -->|"http"| W8_12
     W8_13 --> W8_19
-    W8_14 --> D62
+    W8_14 --> D99
     W8_16 --> D20
     D54 -.-> W8_16
     W8_17 --> D20
@@ -917,6 +961,7 @@ flowchart LR
     classDef dati stroke-width:1px
     W11_17["W11.17 avatar-emotivo<br/>ripieghi 1<br/>assorbe 1"]
     W11_26["W11.26 avatar-watcher<br/>assorbe 1"]
+    W11_31["W11.31 memoria"]
     D16[("D16 emozioni.json")]
     class D16 dati
     D17[("D17 eutimia.json")]

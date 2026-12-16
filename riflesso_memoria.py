@@ -24,7 +24,7 @@ import riflesso_via_emotiva as RVE
 _ultima_lettura = {}  # 25/07: il freno vero, l'impronta del testo già affiorato; 4g.2 (13/12): una per flusso
 
 # ---- MEMORIA INVOLONTARIA (l'utente 11/10, piano del refactoring Lux + richiamo):
-# il Lux degli engrammi sceglie fino a 4 ricordi per messaggio, tutti con la stessa dominante (fase 2 step b, l'utente
+# il Lux degli engrammi sceglie fino a 3 ricordi per messaggio (TRATTI_MAX, l'utente 16/12; prima 4), tutti con la stessa dominante (fase 2 step b, l'utente
 # 09/11 + 11/11; dal 09/11 era uno solo), sopra soglia, mai uno già consegnato nella conversazione; i ricordi
 # entrano insieme in un turno del tool col nome §ricordo:, che non e' dichiarato fra gli strumenti: l'agente non puo'
 # chiamarlo (D5, l'utente 15/11, PIANO-ALUX-QLUX.md; prima era memorinvolontaria e l'agente ne imitava le chiamate).
@@ -34,6 +34,11 @@ LUX = "http://127.0.0.1:8132/consegna"
 # così il ricordo resta nel contesto e il prefisso della cache resta stabile.
 CONSEGNE = Path("/data/workspace/memoria/consegne-memorinvolontaria.json")
 _consegne_lock = threading.Lock()
+# PIANO-VETTORE-OLTRE-CW (16/12): al pisolino dormi-esegui.sh mette qui le consegne della CW chiusa; la prima
+# consegna della chat nella CW nuova e' il ricordo dell'ultimo vettore (D1), poi il file si cancella
+CW_CHIUSA = "consegne-cw-chiusa.json"   # accanto a CONSEGNE (anche nei test che la spostano)
+DIARIO_CODA = 2_000_000   # byte del diario letti dalla fine per trovare l'ultimo vettore
+_RICOMBINAZIONE = re.compile(r"^\d+° ricombinazione mnemonica")
 
 
 def _consegne_carica():
@@ -47,6 +52,37 @@ def _voce_conv(msgs):
     tutte = _consegne_carica()
     conv, vecchia = MD._chiavi(msgs)
     return tutte.get(conv) or tutte.get(vecchia) or {}
+
+
+def _portata():
+    """D1, D3, D4 (PIANO-VETTORE-OLTRE-CW): il ricordo che ha acceso l'ultimo vettore della chat (diario: ultima consegna
+    della chat con vettore) e la sua voce nella CW chiusa, con la prima riga rinumerata come prima consegna:
+    {"codici", "risposta", "vettore": [emozione, dose]} o None"""
+    try:
+        chiuse = json.loads(CONSEGNE.with_name(CW_CHIUSA).read_text(encoding="utf-8"))
+        with open(C.DIARIO, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - DIARIO_CODA))
+            righe = f.read().decode("utf-8", "replace").splitlines()
+    except (OSError, ValueError):
+        return None
+    ultimo = None
+    for r in reversed(righe):
+        try:
+            d = json.loads(r)
+        except ValueError:
+            continue
+        if d.get("flusso") == "chat" and isinstance(d.get(FO.TOOL_RICORDO), list) and isinstance(d.get("vettore"), list):
+            ultimo = d
+            break
+    if ultimo is None:
+        return None
+    voce = next((v for c in sorted(chiuse.values(), key=lambda c: c.get("ts", 0), reverse=True)   # la piu' recente
+                 for v in reversed(c.get("voci", [])) if _codici(v) == ultimo[FO.TOOL_RICORDO]), None)
+    if voce is None:
+        return None
+    return {"codici": _codici(voce), "risposta": _RICOMBINAZIONE.sub("1° ricombinazione mnemonica", voce["risposta"], 1),
+            "vettore": ultimo["vettore"]}
 
 
 def _voci(msgs):
@@ -284,7 +320,7 @@ def _dentro_alux_qlux(msgs):
 
 
 def memoria(body, flusso=None, righe=None, fuori=None):
-    """Memoria involontaria: a ogni lettura nuova il Lux sceglie fino a 4 ricordi
+    """Memoria involontaria: a ogni lettura nuova il Lux sceglie fino a 3 ricordi
     con la stessa dominante (fase 2 step b) nella risposta del tool; i ricordi già consegnati nella conversazione tornano al loro posto.
     10/11 (blocco A): con righe, il blocco metadati entra DOPO la query e l'impronta "dopo" ma PRIMA della
     vettore del ricordo; fuori["senza"] = corpo senza. PIANO-STEERING-RIFLESSO 7c (11/11): fuori["vettore"] = (emozione,
@@ -319,21 +355,31 @@ def memoria(body, flusso=None, righe=None, fuori=None):
             fonte = ""
         else:
             _ultima_lettura[flusso] = impronta
-    nuova = None
+    nuova = portata = None
+    if fonte and flusso == "chat" and not voci:   # PIANO-VETTORE-OLTRE-CW: prima consegna della CW nuova
+        with _consegne_lock:   # revisione: due richieste insieme non la consegnano due volte
+            if CONSEGNE.with_name(CW_CHIUSA).exists():
+                portata = _portata()
+                CONSEGNE.with_name(CW_CHIUSA).unlink(missing_ok=True)   # M3: una volta sola, trovata o no
+                if portata is None:
+                    C._diario({"portata": "ricordo dell'ultimo vettore non trovato"})   # D3
     visti = {c for v in voci for c in _codici(v)} | FO._codici_nei_messaggi(msgs)   # qlux compresi (09/11)
     if flusso == "chat":
         with _esclusi_lock:   # Lux 1.22.0: i ricordi dei tratti restano chiedibili interi con qlux
             _esclusi_chat[0] = {c for v in voci if not v.get("tratti") for c in _codici(v)} | FO._codici_nei_messaggi(msgs)
     if fonte:
         emozione, voce = RVE._via_emotiva(msgs, i, flusso)
-        r = _lux_consegna("" if solo_foto else FO.query_riflesso(fonte), sorted(visti), emozione,
+        r = {"codici": portata["codici"], "risposta": portata["risposta"]} if portata else \
+            _lux_consegna("" if solo_foto else FO.query_riflesso(fonte), sorted(visti), emozione,
                           None if coda is None else [c for c, _ in coda], numero=len(voci) + 1,
-                          **({"immagini": foto} if foto else {}))
+                          **({"immagini": foto} if foto else {}))   # D2: la portata non passa dal Lux
         if coda is not None and isinstance(r.get("coda"), list):   # chi c'era tiene l'ora del suo recupero
             prima = dict(map(tuple, coda))
             coda = [[c, prima.get(c, adesso)] for c in r["coda"]]
         if voce:
             try:
+                if portata:   # revisione: la consegna di questo messaggio e' la portata, non una scelta del Lux
+                    voce["portata"] = True
                 tr = r.get("traccia") or {}
                 voce.update(candidati=[[n, round(p, 5), round(a, 4)] for n, p, a in tr.get("candidati", [])],
                             scelto=tr.get("scelti", []), senza=tr.get("senza", []),
@@ -363,7 +409,11 @@ def memoria(body, flusso=None, righe=None, fuori=None):
             try:
                 VT._usa_profilo()
                 dosi = [x for c, _, emo, fat in ricordi if emo for x in [VT._dose(emo, VT._forza(c, emo), fat)] if x]
-                if dosi:
+                if portata:   # D1: il vettore esatto dell'ultimo prima del pisolino
+                    emo, dose = portata["vettore"]
+                    vettore = (emo, dose, steering.strati(emo, dose))
+                    fuori["vettore"] = vettore
+                elif dosi:
                     emo, dose, _ = max(dosi, key=lambda x: x[2])   # dosi assolute e posizioni: si confronta f
                     vettore = (emo, dose, steering.strati(emo, dose))
                     fuori["vettore"] = vettore
@@ -375,9 +425,13 @@ def memoria(body, flusso=None, righe=None, fuori=None):
         MD._metti_metadati(msgs, righe + ([f"[{tag}]"] if tag else []), flusso)
     if nuova:
         # 30/09 persistenza: gli id servono alla notturna (solo diario)
-        C._diario({FO.TOOL_RICORDO: nuova["codici"], "vettore": [vettore[0], round(vettore[1], 5)] if vettore else None,
-                 "nid": [int(n) for _, n, _, _ in ricordi if n is not None], "flusso": flusso,   # 1.14.0: il momento
-                 "tratti": True, "impronta": r.get("impronta")})   # Lux 1.22.0: barra-prefill imprime solo questa
+        if portata:   # D6: senza nid ne' impronta, se no riconsolidamento, taratura e umore la conterebbero due volte
+            C._diario({FO.TOOL_RICORDO: nuova["codici"], "vettore": [vettore[0], round(vettore[1], 5)] if vettore else None,
+                       "flusso": flusso, "tratti": True, "portata": True})
+        else:
+            C._diario({FO.TOOL_RICORDO: nuova["codici"], "vettore": [vettore[0], round(vettore[1], 5)] if vettore else None,
+                       "nid": [int(n) for _, n, _, _ in ricordi if n is not None], "flusso": flusso,   # 1.14.0: il momento
+                       "tratti": True, "impronta": r.get("impronta")})   # Lux 1.22.0: barra-prefill imprime solo questa
     return json.dumps(d).encode()
 
 

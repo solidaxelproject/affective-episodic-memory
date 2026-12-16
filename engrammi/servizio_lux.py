@@ -24,6 +24,7 @@
   POST /sbiadisci {} -> {"sbiadito", "giorno", "rodaggio", "umore", "freno_medio"} (1.18.0, notturna, una volta al giorno)
   POST /riaccendi {} -> {"messaggi", "engrammi"} (1.17.0, notturna prima di /riconsolida)
   POST /avvicina {} -> {"archi", "spostati", "rodaggio", "dominanti"} (1.21.0, notturna dopo /riconsolida)
+  POST /taratura {"firme": [{asse: z}]} -> {"coppie", "notti", "soglia", "fissa"} (1.28.0, notturna prima di /riconsolida)
        1.21.0: /consegna con "coda": [codici] (riflesso) torna anche "coda", la coda nuova, pure senza ricordi
   POST /aggiungi  {"testo", "firma": {asse: z}, "classe", "ts", "dominante", "fonte", "cattura", "salienza", "voluto"}
        -> {"nid": n} (1.20.0: il ricordo nuovo entra nel Lux e prende il numero, prima lo dava memoria.db; stesso testo =
@@ -119,7 +120,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path not in ("/consegna", "/correggi", "/rinforza", "/richiama", "/sovrapposizione", "/forza", "/riconsolida",
-                             "/riaccendi", "/sbiadisci", "/aggiungi", "/ricordo", "/avvicina", "/ponti", "/fiducia"):
+                             "/riaccendi", "/sbiadisci", "/aggiungi", "/ricordo", "/avvicina", "/ponti", "/fiducia", "/taratura"):
             self.send_error(404)
             return
         try:
@@ -148,6 +149,16 @@ class H(BaseHTTPRequestHandler):
                     return
                 L.rinforza(nid, peso=peso)
                 self.rispondi({"rinforzato": True})
+                return
+            if self.path == "/taratura":   # 1.28.0 (D7): le firme delle rigenerazioni della notte
+                firme = d.get("firme")
+                if not isinstance(firme, list) or not all(isinstance(f, dict) for f in firme):
+                    self.rispondi({"errore": "firme: lista di {asse: valore}"}, 400)
+                    return
+                r = X.taratura(firme)
+                _meta[0] = None
+                lux()
+                self.rispondi(r)
                 return
             if self.path in ("/riconsolida", "/riaccendi", "/sbiadisci", "/avvicina", "/ponti"):   # 1.17.0-1.23.0
                 r = {"/riconsolida": X.riconsolida, "/riaccendi": X.riaccendi, "/sbiadisci": X.sbiadisci,
@@ -193,9 +204,10 @@ class H(BaseHTTPRequestHandler):
                                     immagini=[str(p) for p in d.get("immagini") or []])
                 r = {} if c is None else {
                     "codici": c["codici"], "risposta": c["risposta"], "impronta": c["impronta"],
-                    # il vettore: dominante dell'engramma sulla prima voce, dose da /forza su quel ricordo (riflesso)
-                    "ricordi": [{"codice": cod, "nid": n, "dominante": c["dominante"] if k == 0 else None,
-                                 "classe": L.ricordi[n].get("classe")} for k, (n, cod) in enumerate(zip(c["nid"], c["codici"]))]}
+                    # il vettore: dominante dell'engramma guida sul ricordo che lo contiene, dose da /forza su quel ricordo
+                    # (riflesso); PIANO-GUIDA-TRATTI 16/12: prima sempre sulla prima voce
+                    "ricordi": [{"codice": cod, "nid": n, "dominante": c["dominante"] if n == c["guida"] else None,
+                                 "classe": L.ricordi[n].get("classe")} for n, cod in zip(c["nid"], c["codici"])]}
                 if traccia is not None:
                     r["traccia"] = {**traccia, "scelti": c["nid"] if c else []}
                 if coda is not None:

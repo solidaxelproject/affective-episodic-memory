@@ -23,7 +23,7 @@ from codice_ricordo import codice  # noqa: E402,F401  (B7, P4: un solo posto; lo
 # VERSIONE MAJOR.MINOR.PATCH (11/10): MAJOR = formato dei dati incompatibile (lo stato dei rinforzi non si
 # porta), MINOR = ricostruzione con regole nuove (taglio, vettori) o funzione nuova, PATCH = correzione che non
 # cambia i dati. Ogni versione ha la sua cartella: le vecchie restano.
-VERSIONE = "1.27.0"   # 1.3.0: codice dei ricordi; 1.4.0: vettori L29 degli engrammi (lux-l29.npz, tolti 14/11: nessuno li leggeva); 1.5.0: aggiungi();
+VERSIONE = "1.28.0"   # 1.3.0: codice dei ricordi; 1.4.0: vettori L29 degli engrammi (lux-l29.npz, tolti 14/11: nessuno li leggeva); 1.5.0: aggiungi();
 # 1.6.0 (15/10): vettori bge-m3 in float16 su disco e in RAM (misurato sul Lux dell'agente: scarto coseni max 1.4e-4,
 # richiamo identico su 94/94 indizi); il coseno si calcola a blocchi riportati in float32
 # 1.7.0 (15/10): taglio per lingua (taglia.py: le frasi inglesi sicure vanno a en_core_web_lg); costruisci()
@@ -64,7 +64,7 @@ VERSIONE = "1.27.0"   # 1.3.0: codice dei ricordi; 1.4.0: vettori L29 degli engr
 # 1.21.0 (l'utente 11/11 + 12/11 D1-D5, PIANO-FASE2-C-ARCHI-E-CODA.md): archi fra ricordi (lux-stato.npz, RA_*), coda dei
 # ricordi richiamati (consegna con coda), predisposizione dall'arco, avvicina di notte con la dominante ricalcolata
 # 1.22.0 (l'utente 13/11, interfase 2-3, PIANO-INTERFASE-23-TRATTI.md): ricombinazione mnemonica (ricombina, frasi): a
-# memorinvolontaria fino a 4 frasi di ricordi diversi, rinforzo per archi, impronta dell'engramma; emoji per significato
+# memorinvolontaria fino a TRATTI_MAX frasi di ricordi diversi, rinforzo per archi, impronta dell'engramma; emoji per significato
 # in accendi; dati identici alla 1.21.0 (da_precedente)
 # 1.23.0 (l'utente 13/11, interfase 2-3, PIANO-PONTI-123.md): ponti fra engrammi (nascita, cattura, rinforzo, calo
 # notturno con POST /ponti, effetto ventaglio senza tetto); dati identici alla 1.22.0 (da_precedente)
@@ -74,7 +74,7 @@ VERSIONE = "1.27.0"   # 1.3.0: codice dei ricordi; 1.4.0: vettori L29 degli engr
 # (V, sal_F, C0 in lux-<nome>-<prima riga>.npy, A int32 su disco); contenuto identico alla 1.24.0 (da_precedente)
 # 1.27.0 (l'utente 12-13/12, PIANO-1.27-IMMAGINI.md): ricordi-immagine (engrammi visivi, archi {visivo}, archivio engrammi/lux-immagini)
 DIR = os.environ.get("LUX_DIR", f"/data/memoria-episodica-affettiva/engrammi/lux-{VERSIONE}")
-PRECEDENTE = "/data/memoria-episodica-affettiva/engrammi/lux-1.26.0"   # da qui costruisci() riprende i vettori gia' calcolati, da_precedente() copia
+PRECEDENTE = "/data/memoria-episodica-affettiva/engrammi/lux-1.27.0"   # da qui costruisci() riprende i vettori gia' calcolati, da_precedente() copia
 CAMPI = ("dominante", "fonte", "cattura", "salienza", "voluto", "siti")   # 1.20.0: in ricordi[nid] con testo e firma; 1.24.0: siti
 NPZ, META, STATO = f"{DIR}/lux.npz", f"{DIR}/lux-meta.json", f"{DIR}/lux-stato.npz"
 CRESCITA_PIENA = 100.0   # S/S0 a cui la facilita' tocca il tetto
@@ -118,7 +118,13 @@ GIORNATA = os.environ.get("GIORNATA_FIRMA", "/data/workspace/memoria/giornata-fi
 FINESTRA_MOMENTO = 6 * 3600   # la prima risposta dopo il richiamo (Nader 2000)
 ALFA = 0.2
 PASSO_MAX = 0.5          # D2 (11/11): freno sul passo per arco e per notte; valore provvisorio di CC
-SOGLIA_SORPRESA = None   # D1 rinviata (11/11): finche' manca, effetto zero anche con rodaggio_da
+# 1.28.0 (PIANO-1.28-RESCORLA-WAGNER, D6-D8 del 16/12): errore = momento - umore di base dell'agente (non piu' momento - carica);
+# soglia tarata di notte rigenerando l'ultima risposta della chat. Numeri provvisori di CC (D7), da rivedere coi dati
+SOGLIA_INIZIALE = 0.56   # D7 (16/12): p90 delle risposte diverse allo stesso messaggio (misura-rumore-firma), fino alla taratura
+TARATURA_NOTTI = 5       # D7 (16/12): dalla 5a notte la soglia = p90 delle coppie delle ultime 5 notti
+TARATURA_MAX = 10        # D7 (16/12): ricalcolata per 10 notti al massimo, poi fissa
+PLATEAU = (3, 0.05)      # D7: si ferma prima con 3 notti di fila entro il 5% della notte prima (provvisorio di CC)
+EMIVITA_UMORE = 30.0     # D8 (CC sul mandato dell'utente 16/12): giorni di emivita dell'umore di base (provvisorio)
 RODAGGIO = ((10, 0.1), (20, 0.3), (30, 0.7))   # punto 9: giorni dall'accensione -> frazione dell'effetto, poi 1
 # 1.15.0 (l'utente 09/11 D1-D2 + 11/11 [...], PIANO-1.15-TABELLA-EMOZIONI.md): la tabella delle
 # emozioni, letta da qui solo alla costruzione e alla migrazione; poi vive in lux.npz (fattore, sbiadimento)
@@ -131,7 +137,8 @@ UMORE_PIENO = 2.0   # z dell'omeostato a cui l'umore conta tutto (provvisorio di
 OMEOSTATO = os.environ.get("OMEOSTATO", "/data/workspace/memoria/stato-emotivo.json")
 POSITIVE = ["ecstasy", "joy", "serenity", "delight", "triumph", "pride", "admiration", "trust", "acceptance", "love",
             "sentimentality", "optimism", "interest", "curiosity", "hope", "purification"]   # divisione del 16/10
-NEUTRE = ["submission", "morbidness", "dominance", "cynicism", "distraction", "vigilance", "anticipation"]
+NEUTRE = ["submission", "morbidness", "dominance", "cynicism", "distraction", "vigilance", "anticipation",
+          "surprise", "amazement"]   # D1 (l'utente 16/12, PIANO-DOMINANTE-VALENZA): sorpresa e stupore neutri
 TABELLA_EMOZIONI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "PROPOSTA-TABELLA-EMOZIONI.md")
 TRACCIA_K_MAX = 0.5   # 1.19.0: il k piu' alto con cui !verifica emotiva! rigioca le scelte
 # 1.21.0 (l'utente 11/11 + 12/11 sera D1-D5, PIANO-FASE2-C-ARCHI-E-CODA.md): archi fra ricordi, coda, firme che si avvicinano
@@ -145,7 +152,7 @@ SIGN = {**EMOJI["emozioni"], **EMOJI["altre"]}
 INVISIBILI = {"\ufe0f", "\u200d", " "}
 # valori provvisori di CC dalla prova del 13/11 (prova-interfase-23-emozione/), funzione da RICERCA-RICHIAMO-EMOTIVO.md C1
 RICORDI_TRATTI = 10   # ricordi del richiamo da cui escono i tratti
-TRATTI_MAX = 4        # Cowan 2001: circa 4 elementi insieme nella memoria di lavoro
+TRATTI_MAX = 3        # l'utente 16/12 (PIANO-TRATTI-3): da 4 a 3, il modello perdeva il filo tirato da troppi ricordi; prima Cowan 2001 (circa 4 elementi)
 TOKEN_MAX = 512       # 13/11: quello che arriva all'agente sta sotto i 512 token
 CAR_TOKEN = 4         # stima: 4 caratteri per token
 S_MAX, LAMBDA_W, GAMMA, LAMBDA_0, TAU = 2.0, 1.0, 1.0, 1.0, 0.0

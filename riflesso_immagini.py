@@ -106,6 +106,11 @@ def impronte(content):
     return out
 
 
+# 15/12 (l'utente, PIANO-VISION-SOLO-IMMAGINE D1-D4): il testo fisso di Hermes accanto all'immagine di vision_analyze; nei
+# turni dopo Hermes la rimanda come stringa col segnaposto "[screenshot]", e resta solo quello
+VISTA_HERMES = "Image loaded into your context"
+
+
 def normalizza(body, ricordo=lambda m, msgs: False):
     """richiesta della chat -> (richiesta con le immagini preparate, impronte delle immagini del turno: dall'ultimo
     messaggio user in poi, risultati degli strumenti compresi, tranne i ricordi: ricordo(m, msgs) -> True)"""
@@ -114,6 +119,15 @@ def normalizza(body, ricordo=lambda m, msgs: False):
     ultimo = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=0)
     turno, cambiata = [], False
     for i, m in enumerate(msgs):
+        c = m.get("content")
+        if m.get("role") == "tool" and isinstance(c, str) and c.startswith(VISTA_HERMES):   # D4: nei turni dopo
+            m["content"], cambiata = "[screenshot]", True
+        if m.get("role") == "tool" and isinstance(c, list) and any(isinstance(p, dict) and p.get("type") == "image_url"
+                                                                    for p in c):   # D1: all'agente solo l'immagine
+            solo = [p for p in c if not (isinstance(p, dict) and p.get("type") == "text"
+                                         and str(p.get("text", "")).startswith(VISTA_HERMES))]
+            if len(solo) != len(c):
+                m["content"], cambiata = solo, True
         for p in m.get("content") if isinstance(m.get("content"), list) else ():
             if isinstance(p, dict) and p.get("type") == "image_url":
                 iu = p.get("image_url")

@@ -14,6 +14,8 @@ import numpy as np
 
 QUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, QUI)
+sys.path.insert(0, os.path.dirname(QUI))
+import memoria  # noqa: E402,F401  (16/12: dal repo del file, anche worktree, prima che lux_base metta master in testa)
 import lux_minuscolo  # noqa: E402
 
 T0 = lux_minuscolo.T0 + 86400 * 3
@@ -60,7 +62,7 @@ out["frasi"] = h({n: L.frasi(n) for n in sorted(L.ricordi)})
 c = [L.consegna(t, oggi=oggi, ora=T0) for t in indizi[:4]]
 out["consegna"] = h(c)
 out["risposta_tool"] = h([L.risposta_tool([n for n, _, _ in x]) for x in c])
-out["ricombina"] = h([L.ricombina(t, numero=i + 1, oggi=oggi, ora=T0) for i, t in enumerate(indizi[4:8])])
+out["ricombina"] = h([{k: v for k, v in r.items() if k != "guida"} if r else r for r in [L.ricombina(t, numero=i + 1, oggi=oggi, ora=T0) for i, t in enumerate(indizi[4:8])]])   # guida: chiave nuova (PIANO-GUIDA-TRATTI)
 out["forza"] = h([L.forza(n, e) for n in sorted(L.ricordi) for e in X.EMOZIONI[:6]])
 L.salva_stato()
 out["dopo_consegne"] = contenuto(X.DIR)
@@ -77,7 +79,9 @@ out["fonti"] = h([L.conferma(n) for n in sorted(L.ricordi)])
 out["dopo_aggiunte"] = contenuto(X.DIR)
 
 out["riaccendi"] = h(X.riaccendi())
-out["riconsolida"] = h(X.riconsolida(oggi=oggi))
+r = X.riconsolida(oggi=oggi)
+assert r.pop("soglia") == X.SOGLIA_INIZIALE   # 1.28.0: chiave nuova, il resto come prima
+out["riconsolida"] = h(r)
 out["avvicina"] = h(X.avvicina(oggi=oggi))
 out["sbiadisci"] = h(X.sbiadisci(oggi=oggi))
 out["pota_ponti"] = h(X.pota_ponti())

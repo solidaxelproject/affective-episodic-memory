@@ -538,12 +538,6 @@ S._conto_cw["n"] = 5
 risposta_sam[0] = "ci vediamo [CWSwitch]"
 RP._fine_chat(corpo_utente, {**fine, "testo": "ci vediamo [CWSwitch]"}, None)
 assert switch_fatto() and "[cwswitch]" in diario[-1]["cw"], diario[-1]
-# revisione G3: l'agente che ricopia in fondo la riga dei metadati (con [cwswitch] dentro) non chiede lo switch
-RP.RIEPILOGO_PROMUOVI.write_text(""); RP._promuovi()
-S._conto_cw["n"] = 5
-RP._fine_chat(corpo_utente, {**fine, "testo": "ci vediamo\n\ncw quasi piena, restano 5 messaggi, consigliato [cwswitch]"}, None)
-assert not switch_fatto(), "switch dalla riga dei metadati ricopiata dall'agente"
-assert C._senza_imitati("ciao\n[/pensatoio]\ncw quasi piena, restano 5 messaggi, consigliato [cwswitch]") == "ciao"
 assert RP._riepilogo_carica()["nuovi"][-1] == "ci vediamo", RP._riepilogo_carica()
 risposta_sam[0] = "un saluto"
 RP.RIEPILOGO_PROMUOVI.write_text(""); RP._promuovi()
@@ -633,10 +627,12 @@ MD.ORE = R.Path(tempfile.mkdtemp()) / "ore-messaggi.json"
 assert C._ora_blocco(R.time.struct_time((2026, 11, 3, 9, 5, 0, 0, 307, 0))) == "[09:05|03/11/2026]"
 MD._motore_attivo = lambda: True
 assert MD._righe_metadati("[09:05|03/11/2026]") == [MD.PENSATOIO_DOVE, "[pensatoio]", "[09:05|03/11/2026]"]
-assert MD._righe_metadati("[09:05|03/11/2026]", "chat") == ["[pensatoio]", "[09:05|03/11/2026]"], \
+assert MD._righe_metadati("[09:05|03/11/2026]", "chat") == ["[Sei nella chat principale]", "[pensatoio]",
+                                                         "[09:05|03/11/2026]"], \
     "nella chat PENSATOIO_DOVE non va (l'utente 10/11 sera)"
 MD._motore_attivo = lambda: False
 assert MD._righe_metadati("[x]")[1] == "[/pensatoio]"
+assert MD.PENSATOIO_DIR.name == "riflessioni" and "/workspace/memoria/riflessioni/" in MD.PENSATOIO_DOVE
 n = len(diario)
 MD._motore_attivo = lambda: 1 / 0
 assert MD._righe_metadati("[x]")[1] == "[/pensatoio]" and len(diario) > n, "systemctl rotto: congelato + diario"
@@ -677,7 +673,7 @@ R.Proxy._post_chat(f, json.dumps({"messages": [sistema("s"), m("user", "[utente]
                                                m("user", "[utente] dimmi")]}).encode(), True, "chat")
 ms = f.inoltrato["messages"]
 # l'utente 10/11 sera: nella chat il blocco (stato del pensatoio + ora) all'INIZIO del suo ultimo messaggio
-assert ms[3]["content"] == "[pensatoio]\n" + MD._ora_arrivo(ms) + "\n\n[utente] dimmi", ms[3]
+assert ms[3]["content"] == "[Sei nella chat principale]\n[pensatoio]\n" + MD._ora_arrivo(ms) + "\n\n[utente] dimmi", ms[3]
 assert ms[1]["content"] == "[utente] ciao" and ms[2]["content"] == "ciao!", ms
 assert json.loads(f._senza)["messages"][3]["content"] == "[utente] dimmi", "il corpo senza metadati serve al prefill"
 lista = [m("assistant", "r"), {"role": "user", "content": [{"type": "text", "text": "[utente] v"}]}]
@@ -743,15 +739,11 @@ prima_ore = MD.ORE.read_text()
 assert MD._ora_arrivo([m("user", "[IMPORTANT: cron] pensa")], False) == C._ora_blocco(R.time.localtime(orologio[0]))
 assert MD.ORE.read_text() == prima_ore, "il pensatoio ha scritto in ore-messaggi.json"
 
-# l'utente 10/11 sera: le copie del blocco che l'agente scrive in fondo alle sue risposte spariscono dalla storia
-for x, y in (("bene.\n\n[/pensatoio]\n[20:15|10/11/2026]", "bene."), ("ok [pensatoio]", "ok"),
-             ("bene.\n[00:10|14/11/2026]\n[gioia]", "bene."), ("ho scritto [gioia] qui", "ho scritto [gioia] qui"),
-             ("il [pensatoio] e' una stanza", "il [pensatoio] e' una stanza"), ("niente", "niente")):
-    assert C._senza_imitati(x) == y, (x, C._senza_imitati(x))
+# 16/12: la storia dell'agente arriva com'e'
 f = Finto()
 R.Proxy._post_chat(f, json.dumps({"messages": [m("user", "[utente] a"), m("assistant", "b\n\n[/pensatoio]\n[20:15|10/11/2026]"),
                                                m("user", "[utente] c")]}).encode(), True, "chat")
-assert f.inoltrato["messages"][1]["content"] == "b", f.inoltrato["messages"][1]
+assert f.inoltrato["messages"][1]["content"] == "b\n\n[/pensatoio]\n[20:15|10/11/2026]", f.inoltrato["messages"][1]
 
 # K6: ogni ricordo torna nel punto giusto, anche con messaggi uguali; le voci di prima (impronta CON l'ora) pure
 M.CONSEGNE.unlink(missing_ok=True)
@@ -908,18 +900,11 @@ assert switch_fatto(), "rotazione fallita: lo switch non si richiede piu'"
 RP.RIEPILOGO_PROMUOVI.write_text(""); RP._promuovi()
 assert RP._switch["motivo"] is None
 
-# punto 5: le copie imitate si tolgono anche se l'ora di arrivo non si legge
-ora_vera, MD._ora_arrivo = MD._ora_arrivo, lambda *a: 1 / 0
-f = Finto()
-R.Proxy._post_chat(f, json.dumps({"messages": [m("user", "[utente] a"), m("assistant", "b\n\n[/pensatoio]\n[20:15|10/11/2026]"),
-                                               m("user", "[utente] c")]}).encode(), True, "chat")
-assert f.inoltrato["messages"][1]["content"] == "b", f.inoltrato["messages"][1]
-MD._ora_arrivo = ora_vera
-
-# punto 6: nella coda di firma la risposta dell'agente senza le copie del blocco
+# 16/12: nella coda di firma la risposta dell'agente intera
 FI.CODA_FIRMA = str(R.Path(tempfile.mkdtemp()) / "coda.jsonl")
 FI._accoda_firma("chat", "[utente] a", 1.0, {**fine, "testo": "bene.\n\n[/pensatoio]\n[20:15|10/11/2026]"})
-assert json.loads(R.Path(FI.CODA_FIRMA).read_text().splitlines()[-1])["testo"] == "bene.", R.Path(FI.CODA_FIRMA).read_text()
+assert json.loads(R.Path(FI.CODA_FIRMA).read_text().splitlines()[-1])["testo"] == "bene.\n\n[/pensatoio]\n[20:15|10/11/2026]", \
+    R.Path(FI.CODA_FIRMA).read_text()
 assert json.loads(R.Path(FI.CODA_FIRMA).read_text().splitlines()[-1])["flusso"] == "chat"
 FI._accoda_firma("chat", "[utente] a", 1.0, {**fine, "testo": "bene.", "ragionamento": "penso"})
 assert "ragionamento" not in json.loads(R.Path(FI.CODA_FIRMA).read_text().splitlines()[-1]), "senza immagini niente ragionamento"

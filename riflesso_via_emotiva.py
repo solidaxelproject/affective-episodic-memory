@@ -74,7 +74,7 @@ def _leggi_risposta(flusso, ultimo, esito):
         m = C._HANDLE.match(ultimo.strip()) if isinstance(ultimo, str) else None
         if not m or not m.group(2).strip():
             return
-    testo = C._senza_imitati(esito.get("testo") or "").strip()
+    testo = (esito.get("testo") or "").strip()
     if not testo or testo.startswith("[OUT-OF-BAND]"):
         return
 

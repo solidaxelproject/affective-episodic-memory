@@ -288,7 +288,8 @@ def _aggiungi(righe, legami=(), visivi=()):
                                         "U": np.concatenate([s["U"], oggi])})   # 1.17.0: R_nid e R_ts restano
     C0 = np.concatenate([z["C0"] if "C0" in z else z["C"], C[n_a:]])   # 1.14.0: alla nascita = C, poi ferma
     resto = {k: z[k] for k in ("M", "rodaggio_da", "fattore", "sbiadimento", "riacceso_fino", "sbiadimento_da",
-                               "sbiadito_fino", "avvicina_da") if k in z}
+                               "sbiadito_fino", "avvicina_da",
+                               "atteso", "atteso_ts", "taratura", "soglie", "soglia_fissa") if k in z}   # 1.28.0 (D7, D8)
     if "E_nato" in z:   # 1.17.0: engrammi nuovi nati oggi, quelli gia' noti ripresi da un ricordo nuovo si accendono
         k = len(testi) - n_e
         E = (np.concatenate([z["E_nato"], np.full(k, -1, np.int32)]), np.concatenate([z["E_acceso"], np.full(k, -1, np.int32)]),

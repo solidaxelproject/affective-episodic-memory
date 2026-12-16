@@ -89,46 +89,7 @@ L = X.Lux.struttura(X.DIR)
 nc = L.da_codice[cod]
 assert nc >= X.PRIMO_CORREZIONE and n2 in L.errati
 
-# effetto acceso: soglia 0, rodaggio pieno
-zz = dict(X.carica_npz(X.NPZ))
-zz["rodaggio_da"] = np.float64(500.0)   # accensione nel futuro: ancora niente
-np.savez(X.NPZ + ".tmp.npz", **zz)
-os.replace(X.NPZ + ".tmp.npz", X.NPZ)
-X.SOGLIA_SORPRESA = 0.0
-scrivi(X.DIARIO_RIFLESSO, [{"ts": 15000.0, "memorinvolontaria": ["x"], "nid": [n1], "flusso": "chat"}])
-scrivi(X.GIORNATA, [{"ts": 15100.0, "autore": AGENTE, "testo": "r15", "firma": F1, "flusso": "chat"}])
-r = X.riconsolida(oggi=90.0)
-assert r["momenti"] == 1 and r["spostati"] == 0, r
-zz = dict(X.carica_npz(X.NPZ))
-zz["rodaggio_da"] = np.float64(50.0)
-np.savez(X.NPZ + ".tmp.npz", **zz)
-os.replace(X.NPZ + ".tmp.npz", X.NPZ)
-X.SOGLIA_SORPRESA = 0.0
-prima = {k: X.carica_npz(X.NPZ)[k] for k in ("C", "C0")}
-stato = {k: np.load(X.STATO)[k] for k in ("S", "S0")}
-scrivi(X.DIARIO_RIFLESSO, [{"ts": 20000.0, "memorinvolontaria": ["f"], "nid": [n1], "flusso": "chat"},
-                           {"ts": 20001.0, "memorinvolontaria": ["g"], "nid": [n2], "flusso": "chat"},
-                           {"ts": 20002.0, "memorinvolontaria": ["h"], "nid": [nc], "flusso": "chat"}])
-scrivi(X.GIORNATA, [{"ts": 20100.0, "autore": AGENTE, "testo": "r20", "firma": F1, "flusso": "chat"}])
-r = X.riconsolida(oggi=90.0)
-assert r["momenti"] == 3 and r["effetto"] == 1.0, r
-z, s = X.carica_npz(X.NPZ), np.load(X.STATO)
-js = [j for j in L.per_ricordo[n1] if L.C0[j].any()]
-cambiati = np.nonzero((z["C"] != prima["C"]).any(1))[0].tolist()
-assert cambiati and set(cambiati) <= set(js), "spostati archi di altri ricordi (o niente)"
-for j in js:
-    alfa = X.ALFA / (1 + max(0.0, np.log(stato["S"][j] / stato["S0"][j])))
-    mw = m * L.W[j]   # 1.16.0: bersaglio dell'arco = momento x fattore x peso
-    atteso = prima["C"][j] + np.where(k, np.clip(alfa * (np.nan_to_num(mw) - prima["C"][j]) / L.W[j], -X.PASSO_MAX,
-                                                 X.PASSO_MAX) * L.W[j], 0)
-    assert np.allclose(z["C"][j], atteso), j
-    assert (np.abs(z["C"][j][k] - mw[k]) <= np.abs(prima["C"][j][k] - mw[k]) + 1e-6).all(), "la carica ha superato il momento"
-    q = z["C"][j]
-    assert abs(s["S0"][j] / stato["S0"][j] - s["S"][j] / stato["S"][j]) < 1e-9, "S e S0 non scalate insieme"
-assert np.array_equal(z["C0"], prima["C0"]), "C0 deve restare quella della nascita"
-assert np.allclose(z["F"], X.firme_engrammi(z["A"], z["C"], len(z["V"]))), "F non ricalcolata"
-L2 = X.Lux.struttura(X.DIR)
-dom = X.EMOZIONI[int(np.argmax(L2.C0[js[0]]))]   # w0 dalla nascita: la forza c'e' ancora e segue la carica nuova
-assert L2.forza(n1, dom) is not None and L2.forza(n1, dom) != X.Lux.struttura(f"{X.PRECEDENTE}").forza(n1, dom)
+# effetto acceso: dalla 1.28.0 (D6-D8, l'utente 16/12) la regola e' un'altra (momento - umore di base, soglia tarata):
+# test_riconsolida_128.py
 shutil.rmtree(T)
 print("test_riconsolida: TUTTO VERDE")

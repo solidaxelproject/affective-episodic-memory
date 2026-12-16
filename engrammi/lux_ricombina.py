@@ -9,13 +9,16 @@ import lux as LUX   # solo le funzioni FSRS e l'orologio vissuto (lettura): il L
 
 
 class Ricombina:
-    def _guida(self, att, Fa, col):
+    def _guida(self, att, Fa, col, solo=None):
         """1.22.0 (l'utente 13/11, prova v2b + ritocco): (engramma, firma sui 44 assi, firma nella scala delle firme dei
-        ricordi) dell'engramma acceso piu' importante, o (None, None, None). Firma = cariche di tutti i suoi archi vivi
+        ricordi) dell'engramma acceso piu' importante, o (None, None, None). Firma = cariche dei suoi archi vivi (fra solo)
         pesate da F x W; importanza = acceso x max(0, S_MAX - ln fan) x ln(1 + fan) x forza media dei suoi archi x
         ln(1 + ||firma|| / normC). La seconda firma toglie fattore e W dalle cariche (come firma_ora): e' l'impronta
-        sull'omeostato (l'utente 13/11 sera: una ricombinazione imprime solo l'emozione del vettore)"""
+        sull'omeostato (l'utente 13/11 sera: una ricombinazione imprime solo l'emozione del vettore). solo = archi ammessi
+        (PIANO-GUIDA-TRATTI 16/12: quelli dei ricordi mostrati)"""
         k = self.vivi & self.C.any(1)
+        if solo is not None:
+            k &= np.isin(np.arange(len(k)), solo)
         w = (Fa * self.W)[k].astype(np.float64)
         C, a, b = self.C[k][:, col].astype(np.float64), self.A[k, 2], self.A[k, 3]
         Cz = C / (self.W[k, None].astype(np.float64) * self.fattore[col] + 1e-12)
@@ -213,8 +216,14 @@ class Ricombina:
             self.R[n] = ora
         self.rinforza_archi(archi, oggi)   # D1: solo i tratti; salva lo stato (anche coda e archi fra ricordi)
         self.predisponi(mostrati, ora, oggi)
-        _, firma, fz = self._guida(att, Fa, col)
+        import memoria   # 16/12 (PIANO-DOMINANTE-VALENZA, D4): la regola a due tempi sull'impronta (scala delle firme)
+        # PIANO-GUIDA-TRATTI (l'utente 16/12, [...]): la guida fra gli engrammi dei ricordi
+        # mostrati e coi soli loro archi; prima un engramma acceso da un ricordo mai affiorato dava vettore e impronta
+        eng = set(self.A[archi, 2].tolist()) | set(self.A[archi, 3].tolist())
+        g, _, fz = self._guida({e: x for e, x in acc.items() if e in eng}, Fa, col, solo=archi)
+        guida = next((n for n in mostrati if g is not None
+                      and any(g in self.A[j, 2:4] for j in self.per_ricordo.get(n, ()))), None)
         return {"risposta": "\n".join([f"{numero}° ricombinazione mnemonica"] + righe),
                 "nid": mostrati, "codici": [self.ricordi[n]["codice"] for n in mostrati], "archi": archi,
-                "dominante": None if firma is None else assi[int(np.argmax(firma))],
-                "impronta": None if fz is None else {e: float(v) for e, v in zip(assi, fz)}}
+                "dominante": None if fz is None else memoria.dominante(dict(zip(assi, map(float, fz)))),
+                "impronta": None if fz is None else {e: float(v) for e, v in zip(assi, fz)}, "guida": guida}

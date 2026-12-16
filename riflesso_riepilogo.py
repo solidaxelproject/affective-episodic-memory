@@ -13,6 +13,7 @@ import riflesso_immagini as IM
 import riflesso_vettore as VT
 import riflesso_metadati as MD
 import riflesso_cache as CA
+import riflesso_taratura as TA
 
 
 ATTESA_ALTRO_S = 300    # oltre, il riepilogo di quello scambio salta (valore di CC)
@@ -751,7 +752,7 @@ def _fine_chat(corpo, esito, salva, senza=None, hermes=None):
         C._diario({"riepilogo": fatto})
     try:   # D9: [cwswitch] dell'agente vale col conto acceso (avviso nei metadati)
         conto = S._conto_cw["n"] is not None
-        motivo = "[cwswitch]" if conto and CWSWITCH.search(C._senza_imitati(esito.get("testo") or "")) else None
+        motivo = "[cwswitch]" if conto and CWSWITCH.search(esito.get("testo") or "") else None
         motivo = "conto alla rovescia a 0" if _conta_turno() else motivo
         _forse_switch(motivo, fatto)
     except Exception as e:
@@ -772,6 +773,7 @@ def _promuovi():
     _riepilogo_salva({"blocco": blocco, "nuovi": []})
     RIEPILOGO_LOG.write_text("", encoding="utf-8")   # la sessione nuova riparte da un log vuoto
     RIEPILOGO_PROMUOVI.unlink()
+    TA.dimentica()   # 1.28.0 (D7): il turno salvato per la taratura era della CW di prima
     S._tok_cw["chat"] = 0     # il conteggio della chat vecchia non deve chiedere un altro switch
     _switch.update(motivo=None, chiesto=0.0)
     S._conto_cw.update(inizio=None, turni=0, n=None)

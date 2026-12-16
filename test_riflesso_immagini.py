@@ -96,3 +96,25 @@ im = Image.open(io.BytesIO(base64.b64decode(nuovo.split(",")[1]))).convert("RGB"
 assert IM.impronte(cnt) == [hashlib.sha256(np.asarray(im).tobytes()).hexdigest()]
 assert IM.impronte("[utente] ciao") == [] and IM.impronte([{"type": "image_url", "image_url": {"url": "http://x"}}]) == []
 print("test_riflesso_immagini (impronte): verde")
+# 15/12 (l'utente, PIANO-VISION-SOLO-IMMAGINE): l'immagine di vision_analyze arriva da sola, senza il testo di Hermes
+img = {"type": "image_url", "image_url": {"url": url(40, 30, "PNG")}}
+hermes = {"type": "text", "text": "Image loaded into your context — you can see it natively now. Use your built-in "
+                                  "vision to answer the user.\n\nQuestion: Descrivi questa gif"}
+ricordo_img = {"type": "text", "text": "N°1\nabc123\n"}
+corpo = {"messages": [{"role": "user", "content": "[utente] guarda"},
+                      {"role": "tool", "tool_call_id": "t1", "content": [hermes, img]},
+                      {"role": "tool", "tool_call_id": "t2", "content": [ricordo_img, img]},
+                      {"role": "tool", "tool_call_id": "t3", "content": [hermes]}]}
+ms = json.loads(IM.normalizza(json.dumps(corpo).encode())[0])["messages"]
+assert [p["type"] for p in ms[1]["content"]] == ["image_url"], ms[1]
+assert ms[2]["content"][0] == ricordo_img and ms[3]["content"] == [hermes], "ricordi-immagine e testi soli intatti"
+# D4 (l'utente 15/12, scelta 1): nei turni dopo Hermes la rimanda come stringa col segnaposto: resta solo "[screenshot]"
+salvato = hermes["text"] + "\n[screenshot]"
+corpo = {"messages": [{"role": "user", "content": "[utente] e questa?"},
+                      {"role": "tool", "tool_call_id": "t1", "content": salvato},
+                      {"role": "tool", "tool_call_id": "t2", "content": "risultato qualunque"}]}
+ms = json.loads(IM.normalizza(json.dumps(corpo).encode())[0])["messages"]
+assert ms[1]["content"] == "[screenshot]" and ms[2]["content"] == "risultato qualunque", ms
+assert IM.normalizza(json.dumps({"messages": [corpo["messages"][2]]}).encode())[0] == \
+    json.dumps({"messages": [corpo["messages"][2]]}).encode(), "senza vision il corpo non si riscrive"
+print("test_riflesso_immagini (vision da sola): verde")

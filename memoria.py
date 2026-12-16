@@ -24,13 +24,41 @@ PETALO = {e["en"]: m["en"] for e in EMOZIONI for m in EMOZIONI if (e["it"], m["i
     ("noia", "disgusto"), ("ribrezzo", "disgusto"), ("fastidio", "rabbia"), ("furia", "rabbia")}}
 
 
+# 16/12 (l'utente, PIANO-DOMINANTE-VALENZA): prima il segno (core affect, Russell 2003), poi l'emozione.
+# D1: i gruppi del Lux (= lux_base.POSITIVE e NEUTRE, divisione del 16/10, sui 44 assi della firma); negativi = il resto
+POSITIVE = {"ecstasy", "joy", "serenity", "delight", "triumph", "pride", "admiration", "trust", "acceptance", "love",
+            "sentimentality", "optimism", "interest", "curiosity", "hope", "purification"}
+NEUTRE = {"submission", "morbidness", "dominance", "cynicism", "distraction", "vigilance", "anticipation", "surprise",
+          "amazement"}   # D1 (16/12): sorpresa e stupore neutri
+# D2: massimo atteso di k normali indipendenti, il caso da battere (14 positivi e 22 negativi sui 44 assi)
+E_MAX = {14: 1.7034, 22: 1.9097}
+# D3 (negativity bias, Norris e colleghi 2010): sotto BASSA ai negativi si toglie il caso dei 22, da ALTA in su solo
+# quello dei 14 = soglia e soglia + FORTE_DELTA di stats-firma-se-qwen4.pt
+BASSA, ALTA = 1.918, 2.736
+
+
+def asse_dominante(firma):
+    """l'asse che riassume la firma (D1-D3): il segno che supera di piu' il suo massimo atteso, poi l'asse piu' alto fra
+    quelli del segno e i neutri"""
+    pos = [a for a in firma if a in POSITIVE]
+    neg = [a for a in firma if a not in POSITIVE and a not in NEUTRE]
+    neu = [a for a in firma if a in NEUTRE]
+    if pos and neg:
+        mp, mn = max(firma[a] for a in pos), max(firma[a] for a in neg)
+        peso = min(1.0, max(0.0, (ALTA - mn) / (ALTA - BASSA)))
+        segno = pos if mp >= mn - (E_MAX[22] - E_MAX[14]) * peso else neg
+    else:
+        segno = pos or neg
+    return max(segno + neu, key=firma.get)
+
+
 def dominante(firma):
-    """emozione dominante della firma (dict), sempre con vettore (l'utente 09/11 sera): la piu' forte; se non ha vettore,
-    la media del suo petalo (PETALO); se non e' della ruota, la piu' forte fra quelle con vettore"""
-    top = max(firma, key=firma.get)
+    """emozione dominante della firma (dict), sempre con vettore (l'utente 09/11 sera): l'asse di asse_dominante (16/12);
+    se non ha vettore, la media del suo petalo (PETALO); se no la piu' forte con vettore del suo segno"""
+    top = asse_dominante(firma)
     if top in CON_VETTORE:
         return top
     if top in PETALO:
         return PETALO[top]
-    con = [e for e in firma if e in CON_VETTORE]
-    return max(con or firma, key=firma.get)
+    stesso = [e for e in firma if e in CON_VETTORE and (e in POSITIVE) == (top in POSITIVE)]
+    return max(stesso or [e for e in firma if e in CON_VETTORE] or firma, key=firma.get)

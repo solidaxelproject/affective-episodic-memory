@@ -16,7 +16,8 @@ import lux_engrammi as X  # noqa: E402
 # 1. nomi di prima
 nomi = open(os.path.join(QUI, "..", "manutenzione", "nomi-lux-1.24.0.txt")).read().split()
 assert len(nomi) == 131
-for n in nomi:
+TOLTI = {"SOGLIA_SORPRESA"}   # 1.28.0 (PIANO-1.28-RESCORLA-WAGNER): al suo posto SOGLIA_INIZIALE e la taratura
+for n in (n for n in nomi if n not in TOLTI):
     assert hasattr(X, n), f"manca {n}"
     for m in X.MODULI:
         if n in vars(m) and not isinstance(getattr(X, n), type(sys)):
@@ -25,7 +26,7 @@ assert X.Lux.__mro__[1:3] == (X.Ricombina, X.Fonti)
 
 # 2. inoltro delle sostituzioni
 SOSTITUITI = ["PRECEDENTE", "STATO", "DIR", "NPZ", "META", "GIORNATA", "DIARIO_RIFLESSO", "OMEOSTATO",
-              "SOGLIA_SORPRESA", "PONTE_CALO", "PONTI_PER_RICHIAMO"]
+              "SOGLIA_INIZIALE", "PONTE_CALO", "PONTI_PER_RICHIAMO"]
 for n in SOSTITUITI:
     prima = getattr(X, n)
     setattr(X, n, f"prova-{n}")

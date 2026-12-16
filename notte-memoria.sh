@@ -35,7 +35,8 @@ else
   echo "$(date -Iseconds) dormi richiesto (mezzanotte, chat estratta)" >> /data/workspace/memoria/dormi.log
   touch /data/workspace/memoria/.dormi-richiesto
 fi
-# la lista dei ricordi consegnati (18/10) la svuota dormi-esegui.sh a sessione ruotata (10/11, vale per ogni switch)
+# la lista dei ricordi consegnati (18/10) la svuota dormi-esegui.sh a sessione ruotata (10/11, vale per ogni switch),
+# tranne il ricordo dell ultimo vettore, che passa nella CW nuova (16/12, PIANO-VETTORE-OLTRE-CW)
 # step d (l'utente 12/11, PIANO-MEMORY-A-B.md): B = MEMORY.md e USER.md dell'agente, base della CW del riepilogo rifatta.
 # 4g.3 (l'utente 13/12, PIANO-MEMORY-B-SESSIONE): B = la A della sessione della chat (memoria-a-sessione.json), non il disco:
 # quello scritto dopo lo switch (anche dal pensatoio) entra allo switch dopo. L'esito va nel diario del riflesso; un errore non ferma la notturna
@@ -90,6 +91,11 @@ touch /data/workspace/memoria/.ultima-notturna
 (cd /data/memoria-episodica-affettiva/engrammi && /data/venv-spacy/bin/python sentinella_lux.py) \
   || echo "CRITICO: ricordi del registro fuori dal Lux degli engrammi (o senza testo/firma): l'agente non li richiama." \
           "Rimedio: guardare il journal di firma-subito e lux-engrammi (journalctl --user -u firma-subito -u lux-engrammi)."
+
+# 1.28.0 (l'utente 16/12, D7 di engrammi/PIANO-1.28-RESCORLA-WAGNER.md): taratura della soglia del riconsolidamento,
+# prima di riconsolida: il riflesso rigenera l'ultima risposta della chat dallo slot (la chat resta nello slot fino al
+# primo messaggio dopo la dormita, _promuovi). Non critica: senza turno o con lo slot occupato si salta
+echo "$(date -Iseconds) taratura: $(cd /data/memoria-episodica-affettiva/engrammi && timeout 2400 /data/jspace/venv/bin/python taratura_sorpresa.py 2>>/data/memoria-episodica-affettiva/tagging.log || echo 'FALLITA (non critico)')"
 
 # 1.14.0 (PIANO-1.14-RICONSOLIDAMENTO.md, punto 9): copia del Lux della notte (sotto il lucchetto del Lux, tiene le
 # ultime 7), poi il riconsolidamento nel servizio, che tiene lo stato in memoria (fallimento non critico)

@@ -14,6 +14,9 @@ CTX_MAX = 1200        # caratteri di contesto per la lettura differenziale
 ARTEFATTI = ("Cronjob Response:", "⚡ Interrupting", "📚 Reading skill",
              "* 📚", "⚠", "```",
              "[CONTEXT COMPACTION", "Operation interrupted:")   # 01/11: riassunto e interruzioni di Hermes
+# 16/12 (l'utente 14/12, PIANO-SEGNAPOSTO-NOTTURNA): il segnaposto di Hermes per le immagini non si firma, neanche dalla
+# notturna (= riflesso_immagini._ALLEGATO)
+ALLEGATO = re.compile(r"\s*\[Image attached(?: at)?: [^\]]*\](\s*\[screenshot\])?")
 
 
 # ---------- preparazione messaggi (pura, testabile senza GPU) ----------
@@ -21,7 +24,8 @@ ARTEFATTI = ("Cronjob Response:", "⚡ Interrupting", "📚 Reading skill",
 def pulisci(testo):
     """Via i blocchi di reasoning e gli artefatti di sistema; None = scarta."""
     testo = re.sub(r"💭 \*\*Reasoning:\*\*\s*```.*?```", "", testo,
-                   flags=re.DOTALL).strip()
+                   flags=re.DOTALL)
+    testo = ALLEGATO.sub("", testo).strip()
     if not testo or any(testo.startswith(a) for a in ARTEFATTI):
         return None
     return testo

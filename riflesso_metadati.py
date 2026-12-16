@@ -17,10 +17,11 @@ import riflesso_fonte as FO
 # "pensatoio.md" trovava quello e concludeva che il pensatoio era vuoto.
 # Il percorso è lo stesso da entrambi i lati, con due nomi: dentro il container
 # /workspace/..., sull'host /data/workspace/... (skill host).
-PENSATOIO_DIR = Path("/data/workspace/memoria/pensatoio")
+# 15/12: la cartella si chiama "riflessioni" (pensatoio = il processo); "pensatoio" resta come collegamento
+PENSATOIO_DIR = Path("/data/workspace/memoria/riflessioni")
 PENSATOIO_DOVE = (
-    "[le riflessioni del pensatoio si scrivono in /workspace/memoria/pensatoio/ "
-    "(sull'host: /data/workspace/memoria/pensatoio/), dove tengo già le "
+    "[le riflessioni del pensatoio si scrivono in /workspace/memoria/riflessioni/ "
+    "(sull'host: /data/workspace/memoria/riflessioni/), dove tengo già le "
     "altre: un file nuovo per ogni riflessione, meglio col prefisso della data "
     "(AAAA-MM-GG-tema.md). È l'unico posto: non ne cerco né ne creo altri, e non "
     "sovrascrivo i file che ci sono]")
@@ -41,7 +42,7 @@ def _anticipa(senza, risposta):
     d = json.loads(senza)
     resa = C._chiedi("/apply-template", {
         **{k: v for k, v in d.items() if k in ("tools", "tool_choice", "chat_template_kwargs")},
-        "messages": d["messages"] + [{"role": "assistant", "content": C._senza_imitati(risposta).rstrip()},
+        "messages": d["messages"] + [{"role": "assistant", "content": risposta.rstrip()},
                                      {"role": "user", "content": "."}]})["prompt"]
     C._chiedi("/completion", {"prompt": resa[:resa.rindex("<|im_start|>user")], "n_predict": 1, "cache_prompt": True,
                             "checkpoint_tag": "cresta"})
@@ -126,6 +127,7 @@ def _motore_attivo():
                           text=True, timeout=2).stdout.strip() == "active"
 
 
+CHAT_PRINCIPALE = "[Sei nella chat principale]"   # 15/12, testo dell'utente: in testa ai metadati della chat
 AVVISO_CW = "cw quasi piena, restano {n} messaggi, consigliato [cwswitch]"   # D9, testo approvato dall'utente 30/11
 
 
@@ -140,14 +142,7 @@ def _righe_metadati(ora, flusso=None):
     if flusso != "chat":
         return [PENSATOIO_DOVE, stato, ora]
     n = S._conto_cw["n"]
-    return [stato] + ([AVVISO_CW.format(n=n)] if n is not None else []) + [ora]
-
-
-def _togli_imitati(msgs):
-    """in place: via le copie del blocco metadati dalla fine delle risposte dell'agente"""
-    for m in msgs:
-        if m.get("role") == "assistant" and isinstance(m.get("content"), str):
-            m["content"] = C._senza_imitati(m["content"])
+    return [CHAT_PRINCIPALE, stato] + ([AVVISO_CW.format(n=n)] if n is not None else []) + [ora]
 
 
 def _con_metadati(body, righe, fuori, flusso=None):

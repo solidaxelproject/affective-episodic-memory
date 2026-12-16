@@ -75,18 +75,6 @@ def _ora_blocco(t):
     return f"[{t.tm_hour:02d}:{t.tm_min:02d}|{t.tm_mday:02d}/{t.tm_mon:02d}/{t.tm_year}]"   # l'utente 10/11, zeri davanti
 
 
-# l'utente 10/11 sera: l'agente copiava il blocco in fondo alle sue risposte; le copie si tolgono dalla storia che vede
-_EMOZIONI_IT = [e["it"] for e in json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "emozioni.json"),
-                                                 encoding="utf-8"))]   # 14/11: le righe [emozione] del blocco
-_IMITATI = re.compile(r"(?:\s*(?:\[(?:/?pensatoio|\d\d:\d\d\|\d\d/\d\d/\d{4}|"
-                      + "|".join(map(re.escape, sorted(_EMOZIONI_IT, key=len, reverse=True)))
-                      + r")\]|cw quasi piena, restano \d+ messaggi, consigliato \[cwswitch\]))+\s*\Z")   # D9
-
-
-def _senza_imitati(testo):
-    return _IMITATI.sub("", testo) if isinstance(testo, str) else testo
-
-
 def _ha_testo(m):
     c = m.get("content")
     if isinstance(c, list):

@@ -30,14 +30,51 @@ def _voci(percorso):
     return out
 
 
+def soglia(z):
+    """1.28.0 (D7): la soglia dell'errore in uso, l'ultima della taratura o quella iniziale"""
+    s = z.get("soglie")
+    return float(s[-1, 1]) if s is not None and len(s) else B.SOGLIA_INIZIALE
+
+
+def _vettore(firma, z):
+    """firma {asse: z} -> 51 valori nella scala della carica (firma x fattore), NaN dove manca"""
+    m = np.asarray([firma.get(e, np.nan) if firma else np.nan for e in B.EMOZIONI], np.float64)
+    return m * z["fattore"] if "fattore" in z else m
+
+
+def _rms(a, b):
+    """RMS della differenza sugli assi dove ci sono tutti e due (NaN se nessuno)"""
+    k = ~np.isnan(a) & ~np.isnan(b)
+    return float(np.sqrt(np.mean((a[k] - b[k]) ** 2))) if k.any() else np.nan
+
+
+def _umore_base(z, agente):
+    """1.28.0 (D8, CC sul mandato di 16/12: Kuppens 2010, Diener 2006): media mobile esponenziale delle firme di
+    tutte le risposte dell'agente arrivate dopo atteso_ts, emivita EMIVITA_UMORE giorni; la prima volta la loro media.
+    -> (atteso, atteso_ts) nuovi, o quelli di prima se non c'e' niente di nuovo"""
+    prima, da = z.get("atteso"), float(z.get("atteso_ts", np.nan))
+    nuove = [v for v in agente if v.get("firma") and not (np.isfinite(da) and v["ts"] <= da)]
+    if not nuove:
+        return prima, da
+    media = np.nanmean([_vettore(v["firma"], z) for v in nuove], axis=0)
+    ts = max(v["ts"] for v in nuove)
+    if prima is None:
+        return media, ts
+    w = 1 - 2 ** (-(ts - da) / 86400 / B.EMIVITA_UMORE)
+    return np.where(np.isnan(prima), media, prima + w * (np.nan_to_num(media) - prima) * ~np.isnan(media)), ts
+
+
 def riconsolida(oggi=None):
     """1.14.0 (punto 6 di PIANO-LUX-FASI, PIANO-1.14-RICONSOLIDAMENTO.md): per ogni ricordo consegnato (diario del
     riflesso) non ancora in M, la prima risposta dell'agente dello stesso flusso entro FINESTRA_MOMENTO (registro di
-    firma_subito) e' il momento. Riga in M sempre; con l'effetto acceso (rodaggio_da e SOGLIA_SORPRESA) e sorpresa sopra
-    soglia la carica degli archi del ricordo si sposta verso il momento: passo = rodaggio x 0.2 / (1 + log(S/S0)) x
-    (momento - C), somma della notte entro PASSO_MAX; F ricalcolata; S0 e S scalate come la stabilita' iniziale
-    (punto 8). Tutto sotto lucchetto rileggendo i file dal disco; alla fine META toccato: il servizio ricarica.
-    Correzioni, ricordi corretti e sconosciuti: solo M (D4)."""
+    firma_subito) e' il momento. Riga in M sempre. 1.28.0 (D6, l'utente 16/12): l'errore e' il momento meno l'umore di base
+    dell'agente (atteso, D8), non meno la carica (regressione verso la media, misura-scarto-scala); con l'effetto acceso
+    (rodaggio_da) ed errore sopra soglia (D7) la carica degli archi del ricordo si sposta dell'umore del momento rispetto
+    a quello di base: passo = rodaggio x 0.2 / (1 + log(S/S0)) x (momento - atteso) x W; un momento conta una volta per
+    ricordo; somma della notte entro PASSO_MAX; F ricalcolata; S0 e S scalate come la stabilita' iniziale (punto 8).
+    L'umore di base si aggiorna dopo gli errori della notte (l'attesa e' quella di prima). Tutto sotto lucchetto
+    rileggendo i file dal disco; alla fine META toccato: il servizio ricarica. Correzioni, ricordi corretti e
+    sconosciuti: solo M (D4)."""
     oggi = LUX.orologio() if oggi is None else oggi
     reg = {}
     for v in _voci(B.GIORNATA):   # il registro: l'ultima riga per (ts, testo) vale
@@ -55,9 +92,10 @@ def riconsolida(oggi=None):
         M = z.get("M", np.zeros((0, 4 + n)))
         fatti = {(round(float(t), 3), int(r)) for r, t in M[:, :2]}
         da = float(z.get("rodaggio_da", np.nan))
-        acceso = np.isfinite(da) and B.SOGLIA_SORPRESA is not None and oggi >= da
+        acceso = np.isfinite(da) and oggi >= da
         fattore = _rodaggio(oggi - da) if acceso else 0.0
-        nuove, passi = [], {}
+        atteso, soglia_ = z.get("atteso"), soglia(z)
+        nuove, passi, contati = [], {}, set()
         for tc, nid, fl in cons:
             if (round(tc, 3), nid) in fatti:
                 continue
@@ -69,26 +107,66 @@ def riconsolida(oggi=None):
             m = np.asarray([r["firma"].get(e, np.nan) if r.get("firma") else np.nan for e in B.EMOZIONI], np.float64)
             mc = m * z["fattore"] if "fattore" in z else m   # 1.15.0: il momento nella scala della carica
             js = [j for j in L.per_ricordo.get(nid, ()) if L.C0[j].any()]
-            k = ~np.isnan(m)
-            rms = float(np.sqrt(np.mean((mc[k] - L.C[js[0]][k] / L.W[js[0]]) ** 2))) if js and k.any() else np.nan
-            nuove.append([nid, tc, r["ts"], rms, *m])
-            if acceso and js and nid not in L.errati and nid < B.PRIMO_CORREZIONE and rms >= B.SOGLIA_SORPRESA:
+            if atteso is None:   # prima della 1.28.0 (o senza risposte dell'agente): l'errore grezzo, come prima
+                err = _rms(mc, L.C[js[0]] / L.W[js[0]]) if js else np.nan
+            else:
+                err = _rms(mc, atteso)
+            nuove.append([nid, tc, r["ts"], err, *m])
+            if (acceso and atteso is not None and js and nid not in L.errati and nid < B.PRIMO_CORREZIONE
+                    and err >= soglia_ and (nid, r["ts"]) not in contati):
+                contati.add((nid, r["ts"]))   # loop del 15/11: lo stesso momento per tante consegne conta una volta
+                d = np.where(np.isnan(mc) | np.isnan(atteso), 0.0, mc - atteso)
                 for j in js:
                     alfa = B.ALFA / (1 + max(0.0, float(np.log(s["S"][j] / s["S0"][j]))))
-                    passi[j] = passi.get(j, 0.0) + np.where(k, fattore * alfa * (np.nan_to_num(mc) * L.W[j] - L.C[j]), 0.0)
+                    passi[j] = passi.get(j, 0.0) + fattore * alfa * d * L.W[j]
         if passi:
             _applica_passi(z, s, L, passi)
         if nuove:
             z["M"] = np.concatenate([M, np.asarray(nuove, np.float64)])
-        if nuove or passi:
+        nuovo, nuovo_ts = _umore_base(z, agente)
+        cambiato = nuovo is not None and (atteso is None or float(z.get("atteso_ts", np.nan)) != nuovo_ts)
+        if cambiato:
+            z["atteso"], z["atteso_ts"] = np.asarray(nuovo, np.float64), np.float64(nuovo_ts)
+        if nuove or passi or cambiato:
             B.salva_npz(z)   # prima M: dopo un crash qui la consegna non si rifa' (niente doppio passo)
             if passi:
                 np.savez(B.STATO + ".tmp.npz", **s)
                 os.replace(B.STATO + ".tmp.npz", B.STATO)
             os.utime(B.META)   # il servizio ricarica
-    rms = [x[3] for x in nuove if not np.isnan(x[3])]
+    err = [x[3] for x in nuove if not np.isnan(x[3])]
     return {"consegne": len(cons), "momenti": len(nuove), "spostati": len(passi),
-            "sorpresa_media": round(float(np.mean(rms)), 3) if rms else None, "effetto": fattore}
+            "sorpresa_media": round(float(np.mean(err)), 3) if err else None, "effetto": fattore,
+            "soglia": round(soglia_, 4)}
+
+
+def taratura(firme, oggi=None):
+    """1.28.0 (D7, l'utente 16/12): le firme delle rigenerazioni dell'ultima risposta della chat -> distanze fra tutte le
+    coppie (scala della carica) in "taratura" [giorno, distanza]. Dalla TARATURA_NOTTI-esima notte la soglia e' il p90
+    delle distanze delle ultime TARATURA_NOTTI notti, ricalcolata ogni notte per TARATURA_MAX notti o finche' per
+    PLATEAU[0] notti di fila cambia meno di PLATEAU[1] dalla notte prima; poi soglia_fissa. Sotto lucchetto."""
+    oggi = LUX.orologio() if oggi is None else oggi
+    with B.lucchetto():
+        z = B.carica_npz()
+        v = [_vettore(f, z) for f in firme]
+        d = [x for a in range(len(v)) for b in range(a + 1, len(v)) for x in [_rms(v[a], v[b])] if not np.isnan(x)]
+        T = z.get("taratura", np.zeros((0, 2)))
+        if d:
+            T = np.concatenate([T, [[oggi, x] for x in d]])
+        S = z.get("soglie", np.zeros((0, 2)))
+        fissa = bool(z.get("soglia_fissa", 0))
+        notti = np.unique(T[:, 0])
+        if d and not fissa and len(notti) >= B.TARATURA_NOTTI:
+            ultime = T[np.isin(T[:, 0], notti[-B.TARATURA_NOTTI:]), 1]
+            S = np.concatenate([S, [[oggi, float(np.percentile(ultime, 90))]]])
+            k, q = B.PLATEAU
+            vv = S[:, 1]
+            piatto = len(vv) > k and all(abs(vv[-i] - vv[-i - 1]) <= q * vv[-i - 1] for i in range(1, k + 1))
+            fissa = len(S) >= B.TARATURA_MAX or piatto
+        if d:
+            z.update(taratura=T, soglie=S, soglia_fissa=np.float64(fissa))
+            B.salva_npz(z)
+            os.utime(B.META)
+    return {"coppie": len(d), "notti": int(len(notti)), "soglia": round(soglia(z), 4), "fissa": fissa}
 
 
 def _applica_passi(z, s, L, passi):

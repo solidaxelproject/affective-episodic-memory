@@ -184,7 +184,7 @@ def da_forte(firma_):
         return None
     forte = math.ceil((stats()["s"]["soglia"] + FORTE_DELTA) * 1000) / 1000   # arrotondato in su: resta forte
     f = {a: round(max(x * forte / picco, -forte), 3) for a, x in firma_.items()}
-    return f, max(f.values()), memoria.dominante(f)
+    return f, max(f.values()), memoria.dominante(firma_)   # 16/12 (PIANO-DOMINANTE-VALENZA): prima della riscalatura
 
 
 def firma_dallo_stato(stato):
@@ -192,7 +192,16 @@ def firma_dallo_stato(stato):
     def numero(x):   # un valore storto non ferma la coda: vale 0
         return float(x) if isinstance(x, (int, float)) and math.isfinite(x) else 0.0
     stato = stato if isinstance(stato, dict) else {}
-    return da_forte({a: numero(stato.get(a)) for a in stats()["s"]["assi"]})
+    f = {a: numero(stato.get(a)) for a in stats()["s"]["assi"]}
+    r = da_forte(f)
+    return r and (r[0], r[1], memoria.dominante(_in_z_stato(f)))   # 16/12 (l'utente, PIANO-DOMINANTE-VALENZA)
+
+
+def _in_z_stato(f):
+    """lo stato sulla scala delle firme (z fra i suoi assi): la regola della dominante e' tarata su z (D2, D3)"""
+    m = sum(f.values()) / len(f)
+    sd = math.sqrt(sum((x - m) ** 2 for x in f.values()) / len(f)) or 1.0
+    return {a: (x - m) / sd for a, x in f.items()}
 
 
 # ---------- nodi ----------

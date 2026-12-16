@@ -176,6 +176,15 @@ def risveglia():
     if riga is None:
         log(risveglio="saltato", esito="nessuna riga aperta")
         return False
+    # 15/12 (l'utente: [...]): il motore gira solo se
+    # l'utente l'ha acceso (samfreeze -off; -on lo ferma prima di mettere in pausa il job), quindi il job deve essere
+    # attivo. Se il clic e' arrivato col container ancora in avvio la pausa era rimasta: si toglie qui, a ogni innesco
+    # (idempotente). Se Hermes non risponde ancora, niente cooldown: si riprova al giro dopo (15 s).
+    r = subprocess.run(["docker", "exec", "agente", "hermes", "cron", "resume", JOB_RISVEGLIO],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        log(risveglio="rimandato", esito="job non riattivabile: " + (r.stderr or r.stdout).strip()[:120])
+        return False
     # cooldown segnato PRIMA dell'innesco: anche se qualcosa va storto, niente
     # raffiche di retry (lezione del primo risveglio, 17/07). E l'innesco è
     # STACCATO (-d): `hermes cron run` è sincrono, aspetterebbe tutto il
