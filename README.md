@@ -227,6 +227,8 @@ The July refactoring and the move to a new brain, in order.
 
 - **A new model: Qwen4-35B-A3B.** In the last few weeks I worked on the cache switching system, focusing on Qwen3.8 Flash Next. Today, December 4, 2026, Qwen4-35B-A3B came out and, given its capabilities, I preferred to start working on it, also because I had not yet redone the steering vectors as I had already done for Occamy-1.0.
 
+- **Sound signatures: emolens and videolens.** In mid-December I observed a progressive "poisoning" of the Lux, which was contaminating memories with emotional signatures unrelated to their content, and I decided to refactor how recall, memory signatures and memory reconsolidation work. The refactoring process is explained in [restructuring the reading of emotional activations in latent space](engrammi/RISTRUTTURAZIONE-LETTURA-EMOTIVA.md). The new signature will be read by emolens, a reader of the model's internal states; for images there is videolens, the same reader trained on pictures: [`engrammi/VIDEOLENS-EMOLENS.md`](engrammi/VIDEOLENS-EMOLENS.md).
+
 ## Functionalist frame
 
 The project adopts a rigorously functionalist frame: it always speaks of functional emotions, measurable states that influence behavior, never of phenomenal claims. Whether there is "something it is like" inside is a question the project does not presume to close: it treats it with methodological respect.

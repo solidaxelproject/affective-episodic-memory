@@ -1,0 +1,96 @@
+From 33f0aeff2b56b4129c0945de2584a37edff503c2 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 13/17] lux-read: patch dello stato intero nell'ultima
+ posizione (l'utente 18/12, prova B dell'etichetta del volto)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/server/server-context.cpp | 35 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index a12496f43..4cfac6e53 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -6883,6 +6883,13 @@ void server_routes::init_routes() {
+             int64_t n_tok  = 0;
+             bool tipo_ignoto = false;
+             std::map<std::string, std::vector<double>> altri;   // "layers": somme di altri layer nella stessa passata
++            // luxifer (18/12, prova B): "patch" = {"layer": L, "stato": [n_embd*hc]}: lo stato
++            // intero dello strato L nell'ULTIMA posizione si sostituisce col vettore dato (l'etichetta), poi il calcolo va avanti
++            std::string patch_target;
++            std::vector<float> patch_vec;
++            int64_t patch_pos  = -1;
++            int64_t patch_seen = 0;
++            bool    patched    = false;
+         } cap;
+         // luxifer v4 (04/12): "stato": "intero" legge "l_hc-<il>", le correnti hc intere [n_embd*hc] (qwen4exp),
+         // invece della media "l_out-<il>"; la lente di Qwen4 parte dallo stato intero
+@@ -6901,6 +6908,16 @@ void server_routes::init_routes() {
+             }
+         }
+         cap.per_token = json_value(body, "per_token", false);
++        if (body.contains("patch")) {
++            const auto & pa = body.at("patch");
++            const int32_t pl = json_value(pa, "layer", -1);
++            if (!intero || pl < 0 || pl >= n_layer) {
++                res->error(format_error_response("`patch` needs \"stato\": \"intero\" and a valid layer", ERROR_TYPE_INVALID_REQUEST));
++                return res;
++            }
++            cap.patch_target = "l_hc-" + std::to_string(pl);
++            cap.patch_vec    = pa.at("stato").get<std::vector<float>>();
++        }
+ 
+         static std::mutex lux_read_mtx;   // un lettore alla volta
+         std::lock_guard<std::mutex> lock(lux_read_mtx);
+@@ -6914,8 +6931,19 @@ void server_routes::init_routes() {
+             const bool principale = strcmp(t->name, c->target.c_str()) == 0;
+             auto altro = c->altri.find(t->name);
+             const bool match = principale || altro != c->altri.end();
++            const bool da_patch = !c->patch_target.empty() && strcmp(t->name, c->patch_target.c_str()) == 0;
+             if (ask) {
+-                return match;
++                return match || da_patch;
++            }
++            if (da_patch) {   // prova B: l'ultima posizione prende l'etichetta (solo F32, righe contigue)
++                const int64_t n1 = t->ne[1];
++                if (t->type == GGML_TYPE_F32 && (int64_t) c->patch_vec.size() == t->ne[0] &&
++                    c->patch_pos >= c->patch_seen && c->patch_pos < c->patch_seen + n1) {
++                    ggml_backend_tensor_set(t, c->patch_vec.data(), (c->patch_pos - c->patch_seen) * t->nb[1],
++                                            c->patch_vec.size() * sizeof(float));
++                    c->patched = true;
++                }
++                c->patch_seen += n1;
+             }
+             if (!match) {
+                 return true;
+@@ -6989,6 +7017,7 @@ void server_routes::init_routes() {
+                 rifiuta(string_format("content tokenizes to %zu tokens (limits: 1..%" PRId64 ")", toks.size(), tok_max));
+                 return res;
+             }
++            cap.patch_pos = (int64_t) toks.size() - 1;
+             llama_batch batch = llama_batch_get_one(toks.data(), (int32_t) toks.size());
+             rc = llama_decode(lctx, batch);
+         } else {
+@@ -7022,6 +7051,7 @@ void server_routes::init_routes() {
+                 return res;
+             }
+             llama_pos fine = 0;
++            cap.patch_pos = n_tok - 1;
+             rc = mtmd_helper_eval_chunks(ctx_server.mctx, lctx, chunks.get(), 0, 0, cparams.n_batch, false, &fine);
+         }
+         llama_free(lctx);
+@@ -7047,6 +7077,9 @@ void server_routes::init_routes() {
+         out["n_tokens"] = cap.n_tok;
+         out["n_embd"]   = cap.n_embd;
+         out["mean"]     = media;
++        if (!cap.patch_target.empty()) {
++            out["patched"] = cap.patched;
++        }
+         if (!cap.altri.empty()) {
+             json medie = json::object();
+             for (const auto & [nome, sm] : cap.altri) {
+-- 
+2.43.0
+

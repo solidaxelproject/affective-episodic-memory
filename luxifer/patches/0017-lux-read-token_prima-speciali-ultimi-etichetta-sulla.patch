@@ -1,0 +1,109 @@
+From 9ec49a311a8406cd84655a853dcd3c2d68fa681d Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 17/17] lux-read: token_prima, speciali, ultimi; etichetta
+ sulla chiusura dell'immagine (prova F, l'utente 19/12)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/server/server-context.cpp | 42 ++++++++++++++++++++++++++++-----
+ 1 file changed, 36 insertions(+), 6 deletions(-)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index fca2da66c..09266536f 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -6891,6 +6891,7 @@ void server_routes::init_routes() {
+             std::map<std::string, int64_t>            patch_seen;
+             int64_t patch_pos = -1;
+             int     patched   = 0;
++            int64_t tieni_da  = 0;   // 19/12 (prova F): per_token solo dalle righe >= tieni_da ("ultimi")
+         } cap;
+         // luxifer v4 (04/12): "stato": "intero" legge "l_hc-<il>", le correnti hc intere [n_embd*hc] (qwen4exp),
+         // invece della media "l_out-<il>"; la lente di Qwen4 parte dallo stato intero
+@@ -6927,7 +6928,12 @@ void server_routes::init_routes() {
+         std::lock_guard<std::mutex> lock(lux_read_mtx);
+ 
+         llama_context_params cparams = llama_context_default_params();
+-        cparams.n_ctx    = immagine.empty() ? 4096 : 8192;
++        // 19/12 (prova F): "token_prima" = la finestra di chat cosi' com'e' (token esatti, da chat.kv) prima del
++        // turno con l'immagine; "speciali" = i segni del template nel testo; "ultimi" = per_token solo delle ultime righe
++        const std::vector<llama_token> prima_tok = json_value(body, "token_prima", std::vector<llama_token>());
++        const bool    speciali = json_value(body, "speciali", false);
++        const int64_t ultimi   = json_value(body, "ultimi", (int64_t) 0);
++        cparams.n_ctx    = prima_tok.empty() ? (immagine.empty() ? 4096 : 8192) : (uint32_t) (prima_tok.size() + 8192);
+         cparams.n_batch  = cparams.n_ctx;
+         cparams.n_ubatch = 512;
+         cparams.cb_eval  = [](struct ggml_tensor * t, bool ask, void * ud) -> bool {
+@@ -7007,7 +7013,7 @@ void server_routes::init_routes() {
+                         default: c->tipo_ignoto = true; return true;
+                     }
+                     c->somma[i] += v;
+-                    if (c->per_token) {
++                    if (c->per_token && c->n_tok >= c->tieni_da) {
+                         c->stati.push_back(v);
+                     }
+                 }
+@@ -7024,7 +7030,7 @@ void server_routes::init_routes() {
+         }
+ 
+         json out;
+-        const int64_t tok_max = cap.per_token ? 512 : (int64_t) cparams.n_ctx;  // per_token: JSON grande
++        const int64_t tok_max = cap.per_token && ultimi <= 0 ? 512 : (int64_t) cparams.n_ctx;  // per_token: JSON grande
+         auto rifiuta = [&](const std::string & msg) {
+             llama_free(lctx);
+             res->error(format_error_response(msg, ERROR_TYPE_INVALID_REQUEST));
+@@ -7059,7 +7065,7 @@ void server_routes::init_routes() {
+             }
+             // luxifer 1.27 fase 3 (l'utente 12/12, D2): "prima" = il contesto prima dell'immagine, per la firma come i testi
+             const std::string testo = json_value(body, "prima", std::string()) + get_media_marker() + content;
+-            mtmd_input_text inp = { testo.c_str(), testo.size(), /*add_special*/ true, /*parse_special*/ false };
++            mtmd_input_text inp = { testo.c_str(), testo.size(), /*add_special*/ prima_tok.empty(), /*parse_special*/ speciali };
+             mtmd::input_chunks_ptr chunks(mtmd_input_chunks_init());
+             const mtmd_bitmap * bm[] = { bmp.get() };
+             if (mtmd_tokenize(ctx_server.mctx, chunks.get(), &inp, bm, 1) != 0) {
+@@ -7073,7 +7079,30 @@ void server_routes::init_routes() {
+             }
+             llama_pos fine = 0;
+             cap.patch_pos = n_tok - 1;
+-            rc = mtmd_helper_eval_chunks(ctx_server.mctx, lctx, chunks.get(), 0, 0, cparams.n_batch, false, &fine);
++            const int64_t n_pre = (int64_t) prima_tok.size();
++            if (n_pre > 0) {   // prova F: la chiusura dell'immagine = la prima riga dopo il pezzo immagine
++                int64_t idx = n_pre;
++                for (size_t k = 0; k < mtmd_input_chunks_size(chunks.get()); k++) {
++                    const mtmd_input_chunk * ch = mtmd_input_chunks_get(chunks.get(), k);
++                    idx += (int64_t) mtmd_input_chunk_get_n_tokens(ch);
++                    if (mtmd_input_chunk_get_type(ch) == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
++                        cap.patch_pos = idx;
++                    }
++                }
++            }
++            if (ultimi > 0) {
++                cap.tieni_da = n_pre + n_tok - ultimi;
++            }
++            rc = 0;
++            for (int64_t i = 0; i < n_pre && rc == 0; i += cparams.n_batch) {
++                std::vector<llama_token> pezzo(prima_tok.begin() + i, prima_tok.begin() + std::min<int64_t>(i + cparams.n_batch, n_pre));
++                rc = llama_decode(lctx, llama_batch_get_one(pezzo.data(), (int32_t) pezzo.size()));
++            }
++            if (rc == 0) {
++                rc = mtmd_helper_eval_chunks(ctx_server.mctx, lctx, chunks.get(), (llama_pos) n_pre, 0, cparams.n_batch, false, &fine);
++            }
++            out["patch_pos"] = cap.patch_pos;
++            out["n_prima"]   = n_pre;
+         }
+         llama_free(lctx);
+ 
+@@ -7123,7 +7152,8 @@ void server_routes::init_routes() {
+         if (cap.per_token) {
+             out["token_ids"] = toks;
+             json stati = json::array();
+-            for (int64_t j = 0; j < cap.n_tok; j++) {
++            const int64_t righe = cap.n_embd ? (int64_t) cap.stati.size() / cap.n_embd : 0;
++            for (int64_t j = 0; j < righe; j++) {
+                 stati.push_back(std::vector<float>(
+                     cap.stati.begin() + j * cap.n_embd,
+                     cap.stati.begin() + (j + 1) * cap.n_embd));
+-- 
+2.43.0
+

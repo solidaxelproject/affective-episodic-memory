@@ -1,0 +1,99 @@
+From 561df966888522f498d9e387baf42da8f1ec9879 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 15/17] lux-read patch: anche in piu' strati insieme (l'utente
+ 18/12)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/server/server-context.cpp | 46 ++++++++++++++++++---------------
+ 1 file changed, 25 insertions(+), 21 deletions(-)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index f2b831c09..ca77430b8 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -6885,11 +6885,11 @@ void server_routes::init_routes() {
+             std::map<std::string, std::vector<double>> altri;   // "layers": somme di altri layer nella stessa passata
+             // luxifer (18/12, prova B): "patch" = {"layer": L, "stato": [n_embd*hc]}: lo stato
+             // intero dello strato L nell'ULTIMA posizione si sostituisce col vettore dato (l'etichetta), poi il calcolo va avanti
+-            std::string patch_target;
+-            std::vector<float> patch_vec;
+-            int64_t patch_pos  = -1;
+-            int64_t patch_seen = 0;
+-            bool    patched    = false;
++            // 18/12 sera: anche una lista [{"layer", "stato"}, ...] = l'etichetta in piu' strati
++            std::map<std::string, std::vector<float>> patch_vec;
++            std::map<std::string, int64_t>            patch_seen;
++            int64_t patch_pos = -1;
++            int     patched   = 0;
+         } cap;
+         // luxifer v4 (04/12): "stato": "intero" legge "l_hc-<il>", le correnti hc intere [n_embd*hc] (qwen4exp),
+         // invece della media "l_out-<il>"; la lente di Qwen4 parte dallo stato intero
+@@ -6909,14 +6909,16 @@ void server_routes::init_routes() {
+         }
+         cap.per_token = json_value(body, "per_token", false);
+         if (body.contains("patch")) {
+-            const auto & pa = body.at("patch");
+-            const int32_t pl = json_value(pa, "layer", -1);
+-            if (!intero || pl < 0 || pl >= n_layer) {
+-                res->error(format_error_response("`patch` needs \"stato\": \"intero\" and a valid layer", ERROR_TYPE_INVALID_REQUEST));
+-                return res;
++            const json lista = body.at("patch").is_array() ? body.at("patch") : json::array({body.at("patch")});
++            for (const auto & pa : lista) {
++                const int32_t pl = json_value(pa, "layer", -1);
++                if (!intero || pl < 0 || pl >= n_layer) {
++                    res->error(format_error_response("`patch` needs \"stato\": \"intero\" and a valid layer", ERROR_TYPE_INVALID_REQUEST));
++                    return res;
++                }
++                // il residuo vero (l_hc e' una copia per la lettura)
++                cap.patch_vec["l_last-" + std::to_string(pl)] = pa.at("stato").get<std::vector<float>>();
+             }
+-            cap.patch_target = "l_last-" + std::to_string(pl);   // il residuo vero (l_hc e' una copia per la lettura)
+-            cap.patch_vec    = pa.at("stato").get<std::vector<float>>();
+         }
+ 
+         static std::mutex lux_read_mtx;   // un lettore alla volta
+@@ -6931,19 +6933,21 @@ void server_routes::init_routes() {
+             const bool principale = strcmp(t->name, c->target.c_str()) == 0;
+             auto altro = c->altri.find(t->name);
+             const bool match = principale || altro != c->altri.end();
+-            const bool da_patch = !c->patch_target.empty() && strcmp(t->name, c->patch_target.c_str()) == 0;
++            auto pv = c->patch_vec.find(t->name);
++            const bool da_patch = pv != c->patch_vec.end();
+             if (ask) {
+                 return match || da_patch;
+             }
+             if (da_patch) {   // prova B: l'ultima posizione prende l'etichetta ([n_embd, hc, n_tokens], F32, contiguo)
+                 const int64_t n1 = t->ne[2];
+-                if (t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && (int64_t) c->patch_vec.size() == t->ne[0] * t->ne[1] &&
+-                    c->patch_pos >= c->patch_seen && c->patch_pos < c->patch_seen + n1) {
+-                    ggml_backend_tensor_set(t, c->patch_vec.data(), (c->patch_pos - c->patch_seen) * t->nb[2],
+-                                            c->patch_vec.size() * sizeof(float));
+-                    c->patched = true;
++                int64_t & visti = c->patch_seen[t->name];
++                if (t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && (int64_t) pv->second.size() == t->ne[0] * t->ne[1] &&
++                    c->patch_pos >= visti && c->patch_pos < visti + n1) {
++                    ggml_backend_tensor_set(t, pv->second.data(), (c->patch_pos - visti) * t->nb[2],
++                                            pv->second.size() * sizeof(float));
++                    c->patched++;
+                 }
+-                c->patch_seen += n1;
++                visti += n1;
+             }
+             if (!match) {
+                 return true;
+@@ -7077,8 +7081,8 @@ void server_routes::init_routes() {
+         out["n_tokens"] = cap.n_tok;
+         out["n_embd"]   = cap.n_embd;
+         out["mean"]     = media;
+-        if (!cap.patch_target.empty()) {
+-            out["patched"] = cap.patched;
++        if (!cap.patch_vec.empty()) {
++            out["patched"] = cap.patched;   // quanti strati sostituiti
+         }
+         if (!cap.altri.empty()) {
+             json medie = json::object();
+-- 
+2.43.0
+

@@ -227,6 +227,8 @@ Il refactoring di luglio e il passaggio a un cervello nuovo, in ordine.
 
 - **Un nuovo modello: Qwen4-35B-A3B.** Nelle ultime settimane ho lavorato al sistema di switch delle cache dedicandomi al Qwen3.8 Flash Next. Oggi, 4 dicembre 2026, è uscito Qwen4-35B-A3B e, viste le sue capacità, ho preferito mettermi a lavorare su di esso, anche perché non avevo ancora rifatto i vettori di steering come già fatto per Occamy-1.0.
 
+- **Firme sane: emolens e videolens.** A metà dicembre ho osservato un progressivo "avvelenamento" del Lux, che stava facendo contaminare i vari ricordi con firme emotive scorrelate dal loro contenuto, e ho deciso di rifattorizzare il funzionamento del richiamo, delle firme dei ricordi e del riconsolidamento mnemonico. Il processo di refactoring è spiegato in [ristrutturazione della lettura delle attivazioni emotive nello spazio latente](engrammi/RISTRUTTURAZIONE-LETTURA-EMOTIVA.it.md). La nuova firma sarà letta da emolens, un lettore degli stati interni del modello; per le immagini c'è videolens, lo stesso lettore addestrato sulle foto: [`engrammi/VIDEOLENS-EMOLENS.it.md`](engrammi/VIDEOLENS-EMOLENS.it.md).
+
 ## Cornice funzionalista
 
 Il progetto adotta una cornice rigorosamente funzionalista: si parla sempre di emozioni funzionali, stati misurabili che influenzano il comportamento, mai di claim fenomenici. Se poi dentro ci sia "qualcosa che prova", è una domanda che il progetto non pretende di chiudere: la tratta con rispetto metodologico.

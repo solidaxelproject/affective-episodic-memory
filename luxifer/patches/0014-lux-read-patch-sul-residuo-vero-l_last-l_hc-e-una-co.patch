@@ -1,0 +1,43 @@
+From 6ef6c9b2f9658b38d8c2e3d65c6f5b0a3b585fb3 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 14/17] lux-read patch: sul residuo vero l_last (l_hc e' una
+ copia)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/server/server-context.cpp | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 4cfac6e53..f2b831c09 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -6915,7 +6915,7 @@ void server_routes::init_routes() {
+                 res->error(format_error_response("`patch` needs \"stato\": \"intero\" and a valid layer", ERROR_TYPE_INVALID_REQUEST));
+                 return res;
+             }
+-            cap.patch_target = "l_hc-" + std::to_string(pl);
++            cap.patch_target = "l_last-" + std::to_string(pl);   // il residuo vero (l_hc e' una copia per la lettura)
+             cap.patch_vec    = pa.at("stato").get<std::vector<float>>();
+         }
+ 
+@@ -6935,11 +6935,11 @@ void server_routes::init_routes() {
+             if (ask) {
+                 return match || da_patch;
+             }
+-            if (da_patch) {   // prova B: l'ultima posizione prende l'etichetta (solo F32, righe contigue)
+-                const int64_t n1 = t->ne[1];
+-                if (t->type == GGML_TYPE_F32 && (int64_t) c->patch_vec.size() == t->ne[0] &&
++            if (da_patch) {   // prova B: l'ultima posizione prende l'etichetta ([n_embd, hc, n_tokens], F32, contiguo)
++                const int64_t n1 = t->ne[2];
++                if (t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && (int64_t) c->patch_vec.size() == t->ne[0] * t->ne[1] &&
+                     c->patch_pos >= c->patch_seen && c->patch_pos < c->patch_seen + n1) {
+-                    ggml_backend_tensor_set(t, c->patch_vec.data(), (c->patch_pos - c->patch_seen) * t->nb[1],
++                    ggml_backend_tensor_set(t, c->patch_vec.data(), (c->patch_pos - c->patch_seen) * t->nb[2],
+                                             c->patch_vec.size() * sizeof(float));
+                     c->patched = true;
+                 }
+-- 
+2.43.0
+

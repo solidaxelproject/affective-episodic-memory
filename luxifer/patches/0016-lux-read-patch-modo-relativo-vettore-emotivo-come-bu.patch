@@ -1,0 +1,85 @@
+From c10cf7b36789aa9eb2aedc78d9bc10669a40f272 Mon Sep 17 00:00:00 2001
+From: Leila <leila@solidaxel.dev>
+Subject: [PATCH 16/17] lux-read patch: modo relativo (vettore emotivo come
+ build_cvec, nell'ultima posizione) (19/12)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CayAzJcZ2bVr61sKA8yrEh
+---
+ tools/server/server-context.cpp | 33 +++++++++++++++++++++++++--------
+ 1 file changed, 25 insertions(+), 8 deletions(-)
+
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index ca77430b8..fca2da66c 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -6887,6 +6887,7 @@ void server_routes::init_routes() {
+             // intero dello strato L nell'ULTIMA posizione si sostituisce col vettore dato (l'etichetta), poi il calcolo va avanti
+             // 18/12 sera: anche una lista [{"layer", "stato"}, ...] = l'etichetta in piu' strati
+             std::map<std::string, std::vector<float>> patch_vec;
++            std::map<std::string, std::vector<float>> patch_add;   // 19/12: "modo": "relativo" = x_c += rms(x_c) * v_c
+             std::map<std::string, int64_t>            patch_seen;
+             int64_t patch_pos = -1;
+             int     patched   = 0;
+@@ -6917,7 +6918,8 @@ void server_routes::init_routes() {
+                     return res;
+                 }
+                 // il residuo vero (l_hc e' una copia per la lettura)
+-                cap.patch_vec["l_last-" + std::to_string(pl)] = pa.at("stato").get<std::vector<float>>();
++                auto & dove = json_value(pa, "modo", std::string("sostituisci")) == "relativo" ? cap.patch_add : cap.patch_vec;
++                dove["l_last-" + std::to_string(pl)] = pa.at("stato").get<std::vector<float>>();
+             }
+         }
+ 
+@@ -6934,18 +6936,33 @@ void server_routes::init_routes() {
+             auto altro = c->altri.find(t->name);
+             const bool match = principale || altro != c->altri.end();
+             auto pv = c->patch_vec.find(t->name);
+-            const bool da_patch = pv != c->patch_vec.end();
++            auto pa = c->patch_add.find(t->name);
++            const bool da_patch = pv != c->patch_vec.end() || pa != c->patch_add.end();
+             if (ask) {
+                 return match || da_patch;
+             }
+             if (da_patch) {   // prova B: l'ultima posizione prende l'etichetta ([n_embd, hc, n_tokens], F32, contiguo)
+                 const int64_t n1 = t->ne[2];
+                 int64_t & visti = c->patch_seen[t->name];
+-                if (t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && (int64_t) pv->second.size() == t->ne[0] * t->ne[1] &&
+-                    c->patch_pos >= visti && c->patch_pos < visti + n1) {
+-                    ggml_backend_tensor_set(t, pv->second.data(), (c->patch_pos - visti) * t->nb[2],
+-                                            pv->second.size() * sizeof(float));
+-                    c->patched++;
++                const int64_t w = t->ne[0] * t->ne[1];
++                if (t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && c->patch_pos >= visti && c->patch_pos < visti + n1) {
++                    const size_t off = (c->patch_pos - visti) * t->nb[2];
++                    std::vector<float> riga(w);
++                    ggml_backend_tensor_get(t, riga.data(), off, w * sizeof(float));
++                    if (pv != c->patch_vec.end() && (int64_t) pv->second.size() == w) {
++                        riga = pv->second;
++                        c->patched++;
++                    }
++                    if (pa != c->patch_add.end() && (int64_t) pa->second.size() == w) {   // come build_cvec: corrente per corrente
++                        for (int64_t k = 0; k < t->ne[1]; k++) {
++                            double q = 0;
++                            for (int64_t i = 0; i < t->ne[0]; i++) q += (double) riga[k * t->ne[0] + i] * riga[k * t->ne[0] + i];
++                            const float rms = (float) std::sqrt(q / t->ne[0]);
++                            for (int64_t i = 0; i < t->ne[0]; i++) riga[k * t->ne[0] + i] += rms * pa->second[k * t->ne[0] + i];
++                        }
++                        c->patched++;
++                    }
++                    ggml_backend_tensor_set(t, riga.data(), off, w * sizeof(float));
+                 }
+                 visti += n1;
+             }
+@@ -7081,7 +7098,7 @@ void server_routes::init_routes() {
+         out["n_tokens"] = cap.n_tok;
+         out["n_embd"]   = cap.n_embd;
+         out["mean"]     = media;
+-        if (!cap.patch_vec.empty()) {
++        if (!cap.patch_vec.empty() || !cap.patch_add.empty()) {
+             out["patched"] = cap.patched;   // quanti strati sostituiti
+         }
+         if (!cap.altri.empty()) {
+-- 
+2.43.0
+

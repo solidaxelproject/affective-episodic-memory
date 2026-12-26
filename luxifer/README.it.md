@@ -3,7 +3,7 @@
 *[English](README.md)*
 
 luxifer è llama.cpp con quello che serve alla memoria dell'agente: vettori di steering nel forward, lettura degli
-stati nascosti, checkpoint con nome e in posizioni scelte, immagini lette dal modello. Sono 12 commit sopra una
+stati nascosti, checkpoint con nome e in posizioni scelte, immagini lette dal modello. Sono 17 commit sopra una
 versione precisa di llama.cpp, qui come patch.
 
 ## Versione di llama.cpp
@@ -46,6 +46,7 @@ cmake --build build --config Release -j
 | 0005 | Su Qwen4 il vettore di uno strato può essere largo quanto tutte le correnti (una parte per corrente); un vettore normale va uguale su ognuna |
 | 0006-0011 | Immagini: impronta SHA-256 dei pixel, vettori dell'encoder salvati a 8 bit e riusati, `/lux-read` che legge lo stato davanti a un'immagine (`immagine`, `prima`), vettori rifatti se cambia il proiettore |
 | 0012 | Un `<think>` mai chiuso a fine generazione, senza testo e senza strumenti, diventa la risposta: Qwen4 a volte risponde senza chiudere il ragionamento e l'agente vedeva una risposta vuota |
+| 0013-0017 | Solo per la ricerca, non usate dall'agente in produzione: `/lux-read` scrive uno stato dato (`"patch"`) in uno o più strati, intero o relativo alla norma come un vettore di steering, e legge con davanti una finestra di token esatti (`"token_prima"`), i segni del template (`"speciali"`) e solo le ultime righe (`"ultimi"`). Servono alla prova dell'etichetta sul volto riconosciuto (sezione 5 della pagina della lente). Verificate il 19/12/2026 in fila alle 12 su b12974 |
 
 ## Le rotte nuove
 
@@ -54,7 +55,8 @@ cmake --build build --config Release -j
   Gli strati sono quelli di llama.cpp, contati da 0; lo strato 0 non si può toccare.
 - `POST /lux-read`: `{"content": "...", "layer": 34}` oppure `"layers": [...]`, con `"stato": "media" | "intero"`,
   `"per_token"`, `"immagine"` (base64) e `"prima"` (il testo che precede l'immagine). Torna gli stati nascosti, senza
-  generare.
+  generare. Con le patch 0013-0017 anche `"patch"`: `[{"layer": L, "stato": [...], "modo": "relativo"}]`,
+  `"token_prima"`, `"speciali"` e `"ultimi"`.
 - In `/completion`: `"checkpoint_tag": "nome"` (l'ultimo checkpoint della richiesta prende quel nome e non viene buttato
   per far posto) e `"checkpoint_at": [posizioni]` (checkpoint esattamente in quelle posizioni, in token).
 

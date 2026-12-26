@@ -3,7 +3,7 @@
 *[Italiano](README.it.md)*
 
 luxifer is llama.cpp plus what the agent's memory needs: steering vectors in the forward pass, reading of hidden
-states, named checkpoints at chosen positions, images read by the model. It is 12 commits on top of a specific
+states, named checkpoints at chosen positions, images read by the model. It is 17 commits on top of a specific
 version of llama.cpp, provided here as patches.
 
 ## llama.cpp version
@@ -48,6 +48,7 @@ Comments and commit messages are in Italian.
 | 0005 | On Qwen4 a layer's vector can be as wide as all the streams (one part per stream); a normal vector applies equally to each |
 | 0006-0011 | Images: SHA-256 fingerprint of the pixels, encoder vectors saved at 8 bits and reused, `/lux-read` reading the state in front of an image (`immagine`, `prima`), vectors rebuilt if the projector changes |
 | 0012 | A `<think>` never closed at the end of generation, with no text and no tools, becomes the answer: Qwen4 sometimes answers without closing its reasoning, and the agent saw an empty answer |
+| 0013-0017 | Research only, not used by the agent in production: `/lux-read` writes a given state (`"patch"`) into one or more layers, whole or relative to the norm like a steering vector, and reads with an exact token window in front (`"token_prima"`), the template markers (`"speciali"`) and only the last rows (`"ultimi"`). They serve the label test on a recognised face (section 5 of the lens page). Verified on 19/12/2026 in sequence after the 12 on b12974 |
 
 ## New routes
 
@@ -56,7 +57,8 @@ Comments and commit messages are in Italian.
   off. Layers are llama.cpp's, counted from 0; layer 0 cannot be touched.
 - `POST /lux-read`: `{"content": "...", "layer": 34}` or `"layers": [...]`, with `"stato": "media" | "intero"`,
   `"per_token"`, `"immagine"` (base64) and `"prima"` (the text before the image). Returns the hidden states, without
-  generating.
+  generating. With patches 0013-0017 also `"patch"`: `[{"layer": L, "stato": [...], "modo": "relativo"}]`,
+  `"token_prima"`, `"speciali"` and `"ultimi"`.
 - In `/completion`: `"checkpoint_tag": "name"` (the last checkpoint of the request takes that name and is not thrown
   away to make room) and `"checkpoint_at": [positions]` (checkpoints exactly at those positions, in tokens).
 
